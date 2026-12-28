@@ -1,0 +1,390 @@
+/// An original 120 bpm trailer beat synthesized sample by sample, plus narration and effects.
+/// No recorded samples are loaded: every instrument below is a few oscillators and noise.
+namespace bloodshot.__FILM__
+
+const RATE: u32 = 48000u32
+const SR: f64 = 48000.0
+const LENGTH_S: f64 = 44.0
+const TAU: f64 = 6.283185307179586
+
+fn ns(s: f64) -> u64 { (s * 1000000000.0).to_u64() }
+
+fn frac(x: f64) -> f64 { x - std.f64.floor(x) }
+
+/// White noise in -1..1, the same for a given index every run.
+fn hiss(i: u64) -> f64 { frac(std.f64.sin(i.to_f64() * 12.9898 + 78.233) * 43758.5453) * 2.0 - 1.0 }
+
+fn decay(t: f64, rate: f64) -> f64 { std.f64.exp(-t * rate) }
+
+fn attack(t: f64) -> f64 { std.num.min<f64>(t / 0.0025, 1.0) }
+
+/// Stereo interleaved add; frames past the end are dropped.
+fn put(mut out: Vec<f32>, i: u64, l: f64, r: f64) {
+    let at = i * 2u64
+    if at + 1u64 >= out.len() { return }
+    out[at] += l.to_f32()
+    out[at + 1u64] += r.to_f32()
+}
+
+fn kick(mut out: Vec<f32>, at: f64, vel: f64) {
+    let start = (at * SR).to_u64()
+    let phase: f64 = 0.0
+    for i in 0u64..(0.5 * SR).to_u64() {
+        let t = i.to_f64() / SR
+        phase += (45.0 + 135.0 * decay(t, 30.0)) / SR
+        let body = std.f64.sin(phase * TAU) * decay(t, 6.5)
+        let click = hiss(i) * decay(t, 500.0) * 0.22 * attack(t)
+        let s = std.f64.tanh((body + click) * 1.9) * vel
+        put(mut out, start + i, s, s)
+    }
+}
+
+/// Saturated sine bass, so it still reads on laptop speakers.
+fn bass(mut out: Vec<f32>, at: f64, dur: f64, freq: f64, vel: f64) {
+    let start = (at * SR).to_u64()
+    for i in 0u64..((dur + 0.08) * SR).to_u64() {
+        let t = i.to_f64() / SR
+        let env = std.num.min<f64>(t / 0.006, 1.0) * (if t < dur { 1.0 } else { decay(t - dur, 45.0) })
+        let wave = std.f64.sin(t * freq * TAU) + 0.18 * std.f64.sin(t * freq * 2.0 * TAU)
+        let s = std.f64.tanh(wave * 2.6) * env * vel
+        put(mut out, start + i, s, s)
+    }
+}
+
+fn clap(mut out: Vec<f32>, at: f64, vel: f64) {
+    let start = (at * SR).to_u64()
+    let lo_l: f64 = 0.0
+    let lo_r: f64 = 0.0
+    let body_l: f64 = 0.0
+    let body_r: f64 = 0.0
+    for i in 0u64..(0.28 * SR).to_u64() {
+        let t = i.to_f64() / SR
+        let env: f64 = attack(t) * if t < 0.011 { decay(t, 260.0) } else if t < 0.022 { decay(t - 0.011, 260.0) } else { decay(t - 0.022, 24.0) }
+        let n_l = hiss(i + 1000u64)
+        let n_r = hiss(i + 91000u64)
+        lo_l += (n_l - lo_l) * 0.34
+        lo_r += (n_r - lo_r) * 0.34
+        body_l += (lo_l - body_l) * 0.07
+        body_r += (lo_r - body_r) * 0.07
+        put(mut out, start + i, (lo_l - body_l) * env * vel * 2.2, (lo_r - body_r) * env * vel * 2.2)
+    }
+}
+
+fn hat(mut out: Vec<f32>, at: f64, vel: f64, fall: f64, pan: f64) {
+    let start = (at * SR).to_u64()
+    let prev: f64 = 0.0
+    for i in 0u64..(std.num.min<f64>(5.0 / fall, 0.4) * SR).to_u64() {
+        let t = i.to_f64() / SR
+        let n = hiss(i + 5000u64 + start % 977u64)
+        let s = (n - prev) * 0.5 * decay(t, fall) * attack(t) * vel
+        prev = n
+        put(mut out, start + i, s * (1.0 - pan), s * (1.0 + pan))
+    }
+}
+
+/// The trailer brass: stacked detuned saws through a filter that opens and shuts, then driven.
+fn braam(mut out: Vec<f32>, at: f64, dur: f64, freq: f64, vel: f64) {
+    let start = (at * SR).to_u64()
+    let lo_l: f64 = 0.0
+    let lo_r: f64 = 0.0
+    for i in 0u64..((dur + 0.45) * SR).to_u64() {
+        let t = i.to_f64() / SR
+        let env = std.num.min<f64>(t / 0.035, 1.0) * (if t < dur { 1.0 - 0.3 * t / dur } else { 0.7 * decay(t - dur, 9.0) })
+        let saw_l = (frac(t * freq) + frac(t * freq * 1.007) + frac(t * freq * 2.004) + frac(t * freq * 0.5) * 1.3 - 2.15) * 0.6
+        let saw_r = (frac(t * freq * 0.993) + frac(t * freq * 1.004) + frac(t * freq * 1.996) + frac(t * freq * 0.5) * 1.3 - 2.15) * 0.6
+        let open = 0.018 + 0.16 * std.num.min<f64>(t / 0.12, 1.0) * decay(t, 1.6)
+        lo_l += (saw_l - lo_l) * open
+        lo_r += (saw_r - lo_r) * open
+        put(mut out, start + i, std.f64.tanh(lo_l * 3.4) * env * vel, std.f64.tanh(lo_r * 3.4) * env * vel)
+    }
+}
+
+/// A short chord of saws.
+fn stab(mut out: Vec<f32>, at: f64, root: f64, third: f64, fifth: f64, vel: f64, fall: f64) {
+    let start = (at * SR).to_u64()
+    let lo_l: f64 = 0.0
+    let lo_r: f64 = 0.0
+    for i in 0u64..(std.num.min<f64>(5.0 / fall, 1.6) * SR).to_u64() {
+        let t = i.to_f64() / SR
+        let l = frac(t * root) + frac(t * third * 1.005) + frac(t * fifth * 0.996) - 1.5
+        let r = frac(t * root * 1.006) + frac(t * third * 0.994) + frac(t * fifth * 1.003) - 1.5
+        let open = 0.05 + 0.30 * decay(t, 14.0)
+        lo_l += (l - lo_l) * open
+        lo_r += (r - lo_r) * open
+        let env = std.num.min<f64>(t / 0.004, 1.0) * decay(t, fall) * vel
+        put(mut out, start + i, lo_l * env, lo_r * env)
+    }
+}
+
+/// A glass bell for the night section and the end card.
+fn bell(mut out: Vec<f32>, at: f64, freq: f64, vel: f64, pan: f64) {
+    let start = (at * SR).to_u64()
+    for i in 0u64..(1.4 * SR).to_u64() {
+        let t = i.to_f64() / SR
+        let mod_wave = std.f64.sin(t * freq * 3.01 * TAU) * 1.6 * decay(t, 6.0)
+        let s = std.f64.sin(t * freq * TAU + mod_wave) * decay(t, 3.2) * std.num.min<f64>(t / 0.003, 1.0) * vel
+        put(mut out, start + i, s * (1.0 - pan), s * (1.0 + pan))
+    }
+}
+
+/// Noise and a climbing tone that stop dead at `at + dur`.
+fn riser(mut out: Vec<f32>, at: f64, dur: f64, vel: f64) {
+    let start = (at * SR).to_u64()
+    let lo_l: f64 = 0.0
+    let lo_r: f64 = 0.0
+    let phase: f64 = 0.0
+    for i in 0u64..(dur * SR).to_u64() {
+        let k = i.to_f64() / SR / dur
+        let open = 0.008 * std.f64.pow(45.0, k)
+        lo_l += (hiss(i + 7000u64) - lo_l) * open
+        lo_r += (hiss(i + 17000u64) - lo_r) * open
+        phase += 110.0 * std.f64.pow(10.0, k) / SR
+        let tone = std.f64.sin(phase * TAU) * 0.16
+        let env = k * k * vel
+        put(mut out, start + i, (lo_l * 1.4 + tone) * env, (lo_r * 1.4 + tone) * env)
+    }
+}
+
+/// A sub drop with a burst of dark noise.
+fn boom(mut out: Vec<f32>, at: f64, vel: f64) {
+    let start = (at * SR).to_u64()
+    let phase: f64 = 0.0
+    let lo_l: f64 = 0.0
+    let lo_r: f64 = 0.0
+    for i in 0u64..(2.0 * SR).to_u64() {
+        let t = i.to_f64() / SR
+        phase += (31.0 + 70.0 * decay(t, 7.0)) / SR
+        let sub = std.f64.tanh(std.f64.sin(phase * TAU) * 1.8) * decay(t, 2.0)
+        let open = 0.008 + 0.25 * decay(t, 5.0)
+        lo_l += (hiss(i + 3000u64) - lo_l) * open
+        lo_r += (hiss(i + 33000u64) - lo_r) * open
+        let soft = attack(t) * vel
+        put(mut out, start + i, (sub + lo_l * decay(t, 3.0) * 1.3) * soft, (sub + lo_r * decay(t, 3.0) * 1.3) * soft)
+    }
+}
+
+/// Where the four-on-the-floor runs; the tonal bus ducks under each of these.
+fn kick_times() -> Vec<f64> {
+    let times: Vec<f64> = []
+    for i in 0u32..88u32 {
+        let t = 0.5 * i.to_f64()
+        let drive = (t >= 10.0 && t < 23.0) || (t >= 24.5 && t < 27.0) || (t >= 31.0 && t < 33.0) || (t >= 34.0 && t < 37.5)
+        if drive || (t >= 4.0 && t < 8.0 && i % 2u32 == 0u32) { times.push(t) }
+    }
+    times
+}
+
+/// Bass and stab notes, two bars each: D minor, B flat, F, C.
+fn chord(t: f64) -> (f64, f64, f64, f64) {
+    let bar = (std.f64.floor((t - 10.0) / 2.0) + 8.0).to_u64() % 4u64
+    match bar {
+        0u64 => (73.42, 293.66, 349.23, 440.00)
+        1u64 => (58.27, 233.08, 293.66, 349.23)
+        2u64 => (87.31, 261.63, 349.23, 440.00)
+        _ => (65.41, 261.63, 329.63, 392.00)
+    }
+}
+
+fn drums(mut out: Vec<f32>) {
+    let times = kick_times()
+    for i in 0..times.len() {
+        kick(mut out, times[i], 0.78)
+    }
+    // Heartbeat under the sealed orb.
+    for i in 0u32..4u32 {
+        kick(mut out, i.to_f64(), 0.45)
+        kick(mut out, i.to_f64() + 0.25, 0.28)
+    }
+    for i in 0u32..176u32 {
+        let t = 0.25 * i.to_f64()
+        let full = (t >= 10.0 && t < 23.0) || (t >= 24.5 && t < 27.0) || (t >= 34.0 && t < 37.5)
+        let half = (t >= 4.0 && t < 8.0) || (t >= 27.0 && t < 34.0)
+        if full {
+            let beat = i % 4u32
+            if beat == 2u32 { hat(mut out, t, 0.30, 22.0, 0.25) } else { hat(mut out, t, 0.16, 90.0, -0.2) }
+            hat(mut out, t + 0.125, 0.08, 130.0, 0.4)
+            if i % 8u32 == 2u32 || i % 8u32 == 6u32 { clap(mut out, t, 0.40) }
+        } else if half && i % 2u32 == 0u32 {
+            hat(mut out, t, 0.13, 100.0, if i % 4u32 == 0u32 { -0.3 } else { 0.3 })
+        }
+    }
+    // Rolls into the drop and into the montage hit.
+    for i in 0u32..16u32 {
+        let k = i.to_f64() / 16.0
+        clap(mut out, 9.0 + k * (1.7 - 0.7 * k), 0.08 + 0.28 * k)
+    }
+    for i in 0u32..24u32 {
+        let k = i.to_f64() / 24.0
+        clap(mut out, 32.0 + k * (2.9 - 0.9 * k), 0.06 + 0.30 * k)
+    }
+    // The hits.
+    boom(mut out, 4.0, 0.55)
+    boom(mut out, 8.0, 0.80)
+    boom(mut out, 10.0, 0.95)
+    boom(mut out, 24.45, 0.70)
+    boom(mut out, 34.0, 0.85)
+    boom(mut out, 38.0, 0.95)
+}
+
+fn tones(mut out: Vec<f32>) {
+    // Drone while the orb is sealed.
+    braam(mut out, 0.0, 3.6, 36.71, 0.14)
+    // One blast per chore.
+    let slams: [f64; 4] = [73.42, 73.42, 87.31, 98.00]
+    for i in 0..slams.len {
+        braam(mut out, 4.0 + i.to_f64(), 0.55, slams[i], 0.42)
+    }
+    braam(mut out, 8.0, 0.8, 55.0, 0.50)
+    braam(mut out, 10.0, 1.6, 73.42, 0.55)
+    // The groove.
+    for i in 0u32..176u32 {
+        let t = 0.25 * i.to_f64()
+        let drive = (t >= 10.0 && t < 23.0) || (t >= 24.5 && t < 27.0) || (t >= 34.0 && t < 37.5)
+        if drive {
+            let (low, a, b, c) = chord(t)
+            let step = i % 8u32
+            if step == 0u32 || step == 3u32 || step == 6u32 { bass(mut out, t, 0.30, low, 0.34) }
+            if step == 1u32 || step == 4u32 || step == 7u32 { bass(mut out, t, 0.14, low * 2.0, 0.17) }
+            if step == 0u32 || step == 3u32 || step == 6u32 { stab(mut out, t, a, b, c, 0.085, 11.0) }
+        }
+    }
+    // Breakdown while the number is typed.
+    bass(mut out, 23.0, 1.4, 36.71, 0.22)
+    // Night: a slow arpeggio over long bass notes.
+    let night: [f64; 8] = [587.33, 698.46, 880.0, 1046.50, 932.33, 698.46, 880.0, 783.99]
+    for i in 0u32..14u32 {
+        let t = 27.0 + 0.25 * i.to_f64()
+        bell(mut out, t, night[(i % 8u32).to_u64()], 0.085, if i % 2u32 == 0u32 { -0.4 } else { 0.4 })
+    }
+    bass(mut out, 27.0, 1.8, 73.42, 0.24)
+    bass(mut out, 29.0, 1.8, 58.27, 0.24)
+    // Build.
+    for i in 0u32..8u32 {
+        let t = 31.0 + 0.25 * i.to_f64()
+        bass(mut out, t, 0.18, 73.42, 0.22)
+        stab(mut out, t, 293.66, 349.23, 440.0, 0.04 + 0.008 * i.to_f64(), 14.0)
+    }
+    braam(mut out, 33.0, 0.7, 65.41, 0.34)
+    braam(mut out, 34.0, 1.0, 73.42, 0.45)
+    braam(mut out, 35.36, 0.7, 87.31, 0.42)
+    braam(mut out, 36.45, 0.9, 98.00, 0.44)
+    // The card: D major, held.
+    braam(mut out, 38.0, 1.8, 73.42, 0.52)
+    stab(mut out, 38.0, 293.66, 369.99, 440.0, 0.20, 3.0)
+    stab(mut out, 39.22, 293.66, 369.99, 587.33, 0.10, 3.0)
+    bass(mut out, 38.0, 6.0, 36.71, 0.17)
+    stab(mut out, 41.0, 293.66, 369.99, 440.0, 0.07, 3.0)
+    bell(mut out, 42.0, 880.0, 0.06, -0.3)
+    bell(mut out, 42.5, 1174.66, 0.045, 0.3)
+    let shine: [f64; 6] = [587.33, 739.99, 880.0, 1174.66, 1479.98, 1760.0]
+    for i in 0..shine.len {
+        bell(mut out, 38.75 + 0.14 * i.to_f64(), shine[i], 0.09, -0.5 + 0.2 * i.to_f64())
+    }
+    bell(mut out, 41.0, 1174.66, 0.06, 0.0)
+
+    riser(mut out, 2.3, 1.7, 0.42)
+    riser(mut out, 8.6, 1.4, 0.55)
+    riser(mut out, 22.0, 1.0, 0.25)
+    riser(mut out, 23.5, 0.95, 0.40)
+    riser(mut out, 31.5, 2.5, 0.50)
+    riser(mut out, 36.5, 1.5, 0.55)
+}
+
+/// The beat: drums, plus a tonal bus that pumps under the kick, faded at the very end.
+fn beat() -> audio.Buffer {
+    let frames = (LENGTH_S * SR).to_u64()
+    let out: Vec<f32> = Vec.filled(frames * 2u64, 0.0)
+    let tonal: Vec<f32> = Vec.filled(frames * 2u64, 0.0)
+    drums(mut out)
+    tones(mut tonal)
+    let kicks = kick_times()
+    let next: u64 = 0u64
+    let last: f64 = -10.0
+    for i in 0u64..frames {
+        let t = i.to_f64() / SR
+        while next < kicks.len() && kicks[next] <= t {
+            last = kicks[next]
+            next += 1u64
+        }
+        let since_kick = t - last
+        let pump = 1.0 - 0.62 * decay(since_kick, 13.0) * std.num.min<f64>(since_kick / 0.004, 1.0)
+        // Silence after "Enough." so the drop has somewhere to come from.
+        let hush: f64 = if t >= 8.75 && t < 9.0 { 0.2 } else { 1.0 }
+        let fade = std.num.min<f64>(1.0, (LENGTH_S - t) / 2.8) * std.num.clamp<f64>((t - 0.04) / 0.36, 0.0, 1.0) * hush
+        let at = i * 2u64
+        out[at] = (std.f64.tanh((out[at].to_f64() + tonal[at].to_f64() * pump) * 0.85) * fade).to_f32()
+        out[at + 1u64] = (std.f64.tanh((out[at + 1u64].to_f64() + tonal[at + 1u64].to_f64() * pump) * 0.85) * fade).to_f32()
+    }
+    audio.Buffer { sample_rate: RATE, samples: move out }
+}
+
+/// The same effects library as the first film: whooshes, typing, ticks and chimes.
+fn effects(mut fx: audio.sfx.Track) {
+    let whooshes: [f64; 11] = [3.55, 4.78, 5.78, 6.78, 9.85, 12.72, 14.9, 16.9, 18.9, 20.9, 30.86]
+    for i in 0..whooshes.len {
+        let pan: f32 = if i % 2 == 0 { -0.5 } else { 0.5 }
+        fx.whoosh(ns(whooshes[i]), 260.0, 300.0, 3200.0, pan, -pan, .Tactile)
+    }
+    for i in 0u32..5u32 {
+        let start = 13.02 + 2.0 * i.to_f64()
+        for k in 0u32..14u32 {
+            fx.key_press(ns(start + 0.035 * k.to_f64()), 0.15, .Tactile)
+        }
+        fx.lock_hit(ns(start + 0.56), 880.0 + 110.0 * i.to_f64(), 0.0, .Accent)
+    }
+    for i in 0u32..18u32 {
+        fx.key_press(ns(23.05 + 0.033 * i.to_f64()), -0.1, .Tactile)
+    }
+    fx.lock_hit(ns(24.2), 660.0, 0.0, .Accent)
+    fx.key_press(ns(24.45), 0.1, .Tactile)
+    for i in 0u32..20u32 {
+        fx.tap(ns(24.48 + 0.022 * i.to_f64()), 500.0 + 48.0 * i.to_f64(), 0.7, 55.0, 0.3, -0.6 + 0.06 * i.to_f32(), 0.20)
+    }
+    for i in 0u32..5u32 {
+        fx.cascade_tick(ns(28.95 + 0.30 * i.to_f64()), i.to_u64() + 1u64, -0.4 + 0.2 * i.to_f32(), .Accent)
+    }
+    fx.verify_chime(ns(21.62), .Accent)
+    fx.verify_chime(ns(38.74), .Hero)
+    fx.add_cinema_impact(10.66, 1.1, -14.0)
+    fx.add_cinema_impact(38.74, 1.4, -15.0)
+}
+
+/// Where each line's speech begins and ends inside its file, and when it lands in the film.
+fn voice_cue(i: u64) -> (f64, f64, f64) {
+    match i {
+        0u64 => (0.715, 2.863, 0.60)
+        1u64 => (0.385, 0.849, 4.02)
+        2u64 => (0.381, 1.218, 5.02)
+        3u64 => (0.730, 1.588, 6.02)
+        4u64 => (0.709, 1.321, 7.02)
+        5u64 => (0.684, 1.146, 8.02)
+        6u64 => (0.651, 1.371, 10.14)
+        7u64 => (0.616, 1.039, 13.05)
+        8u64 => (0.625, 1.080, 15.05)
+        9u64 => (0.625, 1.238, 17.05)
+        10u64 => (0.349, 0.809, 19.05)
+        11u64 => (0.661, 0.975, 21.05)
+        12u64 => (0.385, 2.304, 23.10)
+        13u64 => (0.479, 3.360, 27.10)
+        14u64 => (0.553, 3.049, 31.10)
+        15u64 => (0.665, 3.668, 34.05)
+        _ => (0.383, 2.266, 38.25)
+    }
+}
+
+/// Writes the finished mix to `path`. The mixer ducks music and effects under the voice.
+fn soundtrack(path: str) needs { std.sys.Fs } fails { bloodshot.Error } {
+    let mix = bloodshot.MixGraph.new(ns(LENGTH_S), RATE)
+    for i in 0u64..17u64 {
+        let n = i + 1u64
+        let name = if n < 10u64 { "voice/__FILM__/h0$n.wav" } else { "voice/__FILM__/h$n.wav" }
+        let clip = bloodshot.read_wav(name)?
+        let (first, last, at) = voice_cue(i)
+        mix.add_voice(clip, ns(at - 0.03), ns(first - 0.03), ns(last + 0.12), 0.0)
+    }
+    mix.add_music(beat(), 0, 0, ns(LENGTH_S), -6.0)
+    effects(mut mix.foley)
+    mix.target_lufs = -14.0
+    let bounce = mix.bounce_report()
+    bloodshot.write_wav_i16(path, bounce.buffer)?
+}

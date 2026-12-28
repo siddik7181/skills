@@ -1,0 +1,148 @@
+/// Palette, easing, hits and the drawing helpers. Points are on a 960 x 540 stage.
+namespace bloodshot.__FILM__
+
+/// Display serif (user slot 16) and the condensed black of the title card (slot 17).
+const SERIF: u8 = 16u8
+const BLACK: u8 = 17u8
+/// Where Times capitals sit inside the line box that `text` positions by its top.
+const CAP_TOP: f32 = 0.24
+const CAP_BASE: f32 = 0.91
+
+fn rgb(r: u8, g: u8, b: u8) -> ui.Color { ui.Color.srgb(r, g, b, 1.0) }
+fn alpha(c: ui.Color, a: f32) -> ui.Color { ui.Color { a: c.a * ui.clamp01(a), ..c } }
+
+fn lime() -> ui.Color { rgb(171u8, 255u8, 68u8) }
+fn white() -> ui.Color { rgb(236u8, 250u8, 228u8) }
+fn dim() -> ui.Color { rgb(116u8, 152u8, 122u8) }
+fn deep() -> ui.Color { rgb(20u8, 66u8, 40u8) }
+fn glass() -> ui.Color { ui.Color.srgb(8u8, 24u8, 16u8, 0.90) }
+fn night() -> ui.Color { rgb(3u8, 9u8, 6u8) }
+fn forest() -> ui.Color { rgb(10u8, 42u8, 29u8) }
+fn violet() -> ui.Color { rgb(185u8, 166u8, 255u8) }
+fn coral() -> ui.Color { rgb(255u8, 124u8, 92u8) }
+fn sky() -> ui.Color { rgb(132u8, 196u8, 255u8) }
+
+fn seg(t: f32, start: f32, dur: f32) -> f32 { ui.clamp01((t - start) / dur) }
+fn out3(u: f32) -> f32 { let k = 1.0 - u
+    1.0 - k * k * k }
+fn out5(u: f32) -> f32 { let k = 1.0 - u
+    1.0 - k * k * k * k * k }
+fn in3(u: f32) -> f32 { u * u * u }
+fn inout(u: f32) -> f32 {
+    if u < 0.5 { 4.0 * u * u * u } else { let k = 2.0 - 2.0 * u
+        1.0 - k * k * k * 0.5 }
+}
+fn back(u: f32) -> f32 { let k = u - 1.0
+    1.0 + 2.70158 * k * k * k + 1.70158 * k * k }
+fn mixf(a: f32, b: f32, u: f32) -> f32 { a + (b - a) * u }
+fn rnd(i: u32) -> f32 {
+    let x = std.f32.sin(i.to_f32() * 12.9898 + 4.1414) * 43758.5453
+    x - std.f32.floor(x)
+}
+
+/// Moments the picture is hit: (seconds, strength). The camera, lens and flash all read these.
+fn hit(i: u32) -> (f32, f32) {
+    match i {
+        0u32 => (4.0, 0.55)
+        1u32 => (5.0, 0.55)
+        2u32 => (6.0, 0.60)
+        3u32 => (7.0, 0.60)
+        4u32 => (8.0, 0.80)
+        5u32 => (10.0, 1.0)
+        6u32 => (10.66, 0.55)
+        7u32 => (13.0, 0.45)
+        8u32 => (15.0, 0.45)
+        9u32 => (17.0, 0.45)
+        10u32 => (19.0, 0.45)
+        11u32 => (21.0, 0.45)
+        12u32 => (24.45, 0.85)
+        13u32 => (27.0, 0.35)
+        14u32 => (31.0, 0.35)
+        15u32 => (34.0, 0.80)
+        16u32 => (35.36, 0.60)
+        17u32 => (36.45, 0.65)
+        _ => (38.0, 1.0)
+    }
+}
+const HITS: u32 = 19u32
+
+fn pulse(t: f32) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0u32..HITS {
+        let (at, k) = hit(i)
+        let d = t - at
+        if d >= 0.0 && d < 0.9 { sum += k * std.f32.exp(-d * 7.5) }
+    }
+    sum
+}
+
+fn shake_x(t: f32) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0u32..HITS {
+        let (at, k) = hit(i)
+        let d = t - at
+        if d >= 0.0 && d < 0.7 { sum += k * std.f32.exp(-d * 9.0) * std.f32.sin(d * 71.0 + at) * 9.0 }
+    }
+    sum
+}
+
+fn shake_y(t: f32) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0u32..HITS {
+        let (at, k) = hit(i)
+        let d = t - at
+        if d >= 0.0 && d < 0.7 { sum += k * std.f32.exp(-d * 9.0) * std.f32.sin(d * 57.0) * 13.0 }
+    }
+    sum
+}
+
+/// A layer's transform: offset, pivot, scale, extra horizontal squeeze, rotation and opacity.
+@derive(Copy)
+struct Pose {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    ax: f32 = 480.0
+    ay: f32 = 270.0
+    s: f32 = 1.0
+    k: f32 = 1.0
+    r: f32 = 0.0
+    a: f32 = 1.0
+}
+
+fn open(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, t: f32, p: Pose) {
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform {
+        tx: shake_x(t) + p.x, ty: shake_y(t) + p.y, sx: p.s * p.k, sy: p.s, rotate_deg: p.r
+        anchor_x: p.ax, anchor_y: p.ay, opacity: ui.clamp01(p.a)
+    })
+}
+
+fn close(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>) { stage.layer_end(v) }
+
+fn box(mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, w: f32, h: f32, radius: f32, fill: ui.Color) {
+    if w <= 0.01 || h <= 0.01 || fill.a <= 0.004 { return }
+    let _ = bloodshot.draw_panel(mut v, key, ui.Rect.new(x, y, w, h), bloodshot.PanelSpec { radius, fill })
+}
+
+/// A dark glass panel with a lit hairline.
+fn pane(mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, w: f32, h: f32, radius: f32,
+        fill: ui.Color, edge: ui.Color) {
+    if w <= 0.5 || h <= 0.5 { return }
+    let _ = bloodshot.draw_panel(mut v, key, ui.Rect.new(x, y, w, h), bloodshot.PanelSpec {
+        radius, fill, border: edge, border_w: 1.2, shadow_alpha: 0.45
+    })
+}
+
+fn text(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, s: str,
+        x: f32, y: f32, size_pt: f32, face: u8, ink: ui.Color) {
+    if ink.a <= 0.004 || s.len == 0 || size_pt < 1.0 { return }
+    bloodshot.draw_text(mut v, mut stage, key, s, bloodshot.TextSpec { x, y, size_pt, face, ink })
+}
+
+/// Width of UI-face text; the display faces are measured up front in `Film`.
+fn adv(s: str, size_pt: f32, face: u8) -> f32 { bloodshot.measure_text_tracked(s, size_pt, face, 0.0) }
+
+fn text_c(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, s: str,
+          cx: f32, y: f32, size_pt: f32, face: u8, ink: ui.Color) {
+    let w = adv(s, size_pt, face)
+    text(mut v, mut stage, key, s, cx - w * 0.5, y, size_pt, face, ink)
+}

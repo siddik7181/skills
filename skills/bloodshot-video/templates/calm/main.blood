@@ -1,0 +1,75 @@
+/// Meet Mark: a 55 second introduction to Mark for marketers, at 1080p60.
+/// Build from the repository root; narration lives in voice/__FILM__/ (edit lines.json).
+namespace bloodshot.__FILM__
+
+priv const DURATION_S: f64 = 55.0
+
+priv fn display_words() -> Vec<str> {
+    [
+        "Your launch is", "on Friday.", "Meet ", "Mark.", "Mark", "Less busywork. ", "More marketing."
+        "Start with", "the brief.", "Every asset,", "on your", "brand.", "Every market,", "in its own", "language."
+        "Not sure", "what to test?", "Mark suggests", "the experiment.", "Results in.", "Deck done."
+        "The work", "you repeat?", "Hand it to", "an agent.", "Brief", "Create", "Localize", "Test", "Report", ""
+    ]
+}
+
+priv fn build_scene(path: str) -> bloodshot.Scene<Film> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    let face = "/System/Library/Fonts/HelveticaNeue.ttc"
+    if !bloodshot.register_font_face(face, "HelveticaNeue-CondensedBlack", HEAVY) {
+        fail bloodshot.err(bloodshot.ErrorKind.Host, "the headline font is missing")
+    }
+    let words = display_words()
+    let widths: Vec<f32> = []
+    for i in 0..words.len() {
+        widths.push(bloodshot.exact_advance(words[i], 100.0, HEAVY) / 100.0)
+    }
+    let shaders = bloodshot.gpu.ShaderTable {}
+    let bg = shaders.add(bg_spec())?
+    let orb = shaders.add(orb_spec())?
+
+    soundtrack(path)?
+
+    let seq = bloodshot.Seq.new()
+    let beats: [str; 10] = ["Monday", "Meet", "Brief", "Brand", "Markets", "Experiment", "Deck", "Agent", "Montage", "Mark"]
+    let at: [u64; 10] = [0, 13000, 18000, 23000, 26000, 29500, 34500, 38000, 43000, 48000]
+    for i in 0..beats.len {
+        seq.seek(bloodshot.ms(at[i]))
+        let _ = seq.beat(beats[i])
+    }
+    seq.seek(bloodshot.ms(55000))
+
+    let spec = bloodshot.CanvasSpec { shutter_samples: bloodshot.SubSamples(6u8), ..bloodshot.CanvasSpec.hd1080p60() }
+    bloodshot.Scene<Film> {
+        title: "Meet Mark", duration_ns: ns(DURATION_S), spec, tl: seq.compile_timeline()?
+        rig: Film { bg, orb, words: move words, widths: move widths }
+        shaders: move shaders
+        fonts: [bloodshot.FontSpec { slot: HEAVY, spec: "HelveticaNeue-CondensedBlack" }]
+        cuts: [ns(43.0), ns(44.35), ns(45.40), ns(46.35), ns(46.98)]
+        auto_glide: true, audio: [bloodshot.AudioClip.single(path)]
+    }
+}
+
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    let params = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+    try {
+        params.apply_cli_overrides()?
+        match params.finish()? {
+            .Some(opts) => {
+                std.sys.Fs.make_dir_all("target") ?? ()
+                bloodshot.run_scene_cli(build_scene("target/__FILM__.wav")?, opts)
+            }
+            .None => 0u8
+        }
+    } catch {
+        e => { std.sys.Stdio.eprintln("Meet Mark: ${e.detail}"); 1u8 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run(std.os.args())
+    }
+}

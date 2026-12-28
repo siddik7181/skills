@@ -1,0 +1,110 @@
+/// Mark, unleashed: a 44 second hype film at 1080p60.
+/// Build from the repository root; narration lives in voice/__FILM__/ (edit lines.json).
+namespace bloodshot.__FILM__
+
+priv fn serif_strings() -> Vec<str> {
+    [
+        "You didn't get into marketing", "to copy and paste.", "ENOUGH.", "MEET", "MARK"
+        "BRIEFS", "RESIZES", "TRANSLATIONS", "REPORTS"
+        "BRIEF.", "BUILD.", "TRANSLATE.", "TEST.", "PROVE."
+        "It works while you sleep.", "ONE PLACE.", "SHIP FASTER.", "TEST MORE.", "GET LOUDER."
+        "BRIEF", "EMAIL", "ADS", "DECK", "TEST", "AGENT", "BRAND", "PLAN", "SOCIAL", "COPY", "DE · FR", "LAUNCH"
+        "REPORT", "IDEAS", "BANNER", "PAGE", "AUDIENCE", "日本語", "VARIANT", "RESULTS"
+    ]
+}
+
+/// Words laid out letter by letter also need the advance of each of their prefixes and letters.
+priv fn sagging() -> Vec<str> { ["BRIEFS", "RESIZES", "TRANSLATIONS", "REPORTS", "MARK"] }
+
+priv fn measure(mut strs: Vec<str>, mut faces: Vec<u8>, mut widths: Vec<f32>, s: str, face: u8)
+    needs { bloodshot.TextHost } {
+    strs.push(s.clone())
+    faces.push(face)
+    widths.push(bloodshot.exact_advance(s, 100.0, face) / 100.0)
+}
+
+priv fn load_face(file: str, name: str, slot: u8) needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    if !bloodshot.register_font_face(file, name, slot) {
+        fail bloodshot.err(bloodshot.ErrorKind.Host, "a display font is missing: $name")
+    }
+}
+
+priv fn build_scene(path: str) -> bloodshot.Scene<Film> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+    load_face("/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf", "TimesNewRomanPS-BoldMT", SERIF)?
+    load_face("/System/Library/Fonts/HelveticaNeue.ttc", "HelveticaNeue-CondensedBlack", BLACK)?
+
+    let strs: Vec<str> = []
+    let faces: Vec<u8> = []
+    let widths: Vec<f32> = []
+    let words = serif_strings()
+    for i in 0..words.len() {
+        measure(mut strs, mut faces, mut widths, words[i], SERIF)
+    }
+    let parts = sagging()
+    for i in 0..parts.len() {
+        let word = parts[i]
+        for c in 0..word.len {
+            measure(mut strs, mut faces, mut widths, word[0..c + 1].clone(), SERIF)
+        }
+    }
+    let card: [str; 6] = ["M", "MA", "MAR", "MARK", "Unleash your marketing.", "R"]
+    for i in 0..card.len {
+        measure(mut strs, mut faces, mut widths, card[i], BLACK)
+    }
+
+    let shaders = bloodshot.gpu.ShaderTable {}
+    let bg = shaders.add(bg_spec())?
+    let orb = shaders.add(orb_spec())?
+
+    soundtrack(path)?
+
+    let seq = bloodshot.Seq.new()
+    let beats: [str; 9] = ["Sealed", "Chores", "Enough", "Meet", "Commands", "Number", "Agents", "Place", "Card"]
+    let at: [u64; 9] = [0, 4000, 8000, 10000, 13000, 23000, 27000, 31000, 38000]
+    for i in 0..beats.len {
+        seq.seek(bloodshot.ms(at[i]))
+        let _ = seq.beat(beats[i])
+    }
+    seq.seek(bloodshot.ms(44000))
+
+    let spec = bloodshot.CanvasSpec { shutter_samples: bloodshot.SubSamples(8u8), ..bloodshot.CanvasSpec.hd1080p60() }
+    bloodshot.Scene<Film> {
+        title: "Mark, unleashed", duration_ns: ns(LENGTH_S), spec, tl: seq.compile_timeline()?
+        rig: Film { bg, orb, strs: move strs, faces: move faces, widths: move widths }
+        shaders: move shaders
+        fonts: [
+            bloodshot.FontSpec { slot: SERIF, spec: "TimesNewRomanPS-BoldMT" }
+            bloodshot.FontSpec { slot: BLACK, spec: "HelveticaNeue-CondensedBlack" }
+        ]
+        cuts: [
+            ns(4.0), ns(5.0), ns(6.0), ns(7.0), ns(8.0), ns(10.0), ns(13.0), ns(15.0), ns(17.0), ns(19.0), ns(21.0)
+            ns(23.0), ns(27.0), ns(31.0), ns(34.0), ns(35.36), ns(36.45), ns(38.0)
+        ]
+        auto_glide: true, audio: [bloodshot.AudioClip.single(path)]
+    }
+}
+
+pub fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    let params = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+    try {
+        params.apply_cli_overrides()?
+        match params.finish()? {
+            .Some(opts) => {
+                std.sys.Fs.make_dir_all("target") ?? ()
+                bloodshot.run_scene_cli(build_scene("target/__FILM__.wav")?, opts)
+            }
+            .None => 0u8
+        }
+    } catch {
+        e => { std.sys.Stdio.eprintln("Mark hype: ${e.detail}"); 1u8 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        run(std.os.args())
+    }
+}

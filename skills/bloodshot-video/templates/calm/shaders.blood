@@ -1,0 +1,186 @@
+/// Two full-colour GPU stamps: the living background and the Mark orb (iridescent glass).
+namespace bloodshot.__FILM__
+
+/// Background styles: 0 night, 1 mint, 2 forest, 3 lime, 4 lavender.
+/// params: style, wipe radius (pt, < 0 off), wipe centre x, wipe centre y, style inside the wipe.
+const BG_MSL: str = "
+inline float mk_blob(float2 p, float2 c, float r) {
+    float2 d = (p - c) / r;
+    return exp(-dot(d, d));
+}
+inline float mk_dots(float2 p) {
+    float2 g = fract(p / 24.0f) * 24.0f - 12.0f;
+    return saturate(1.35f - length(g));
+}
+inline float3 mk_ground(float2 p, float t, int style) {
+    float2 a = float2(210.0f + 90.0f * sin(t * 0.31f), 420.0f + 40.0f * cos(t * 0.23f));
+    float2 b = float2(760.0f + 70.0f * cos(t * 0.27f), 110.0f + 50.0f * sin(t * 0.37f));
+    float2 c = float2(820.0f + 40.0f * sin(t * 0.41f), 480.0f);
+    float3 col;
+    if (style == 0) {
+        col = float3(0.020f, 0.070f, 0.051f);
+        col = mix(col, float3(0.20f, 0.40f, 0.12f), 0.38f * mk_blob(p, a, 290.0f));
+        col = mix(col, float3(0.24f, 0.19f, 0.46f), 0.34f * mk_blob(p, b, 270.0f));
+        col = mix(col, float3(0.67f, 1.0f, 0.27f), 0.10f * mk_dots(p));
+    } else if (style == 1) {
+        col = mix(float3(0.975f, 0.988f, 0.965f), float3(0.898f, 0.945f, 0.862f), saturate(length(p - float2(330.0f, 120.0f)) / 700.0f));
+        col = mix(col, float3(0.80f, 0.73f, 1.0f), 0.55f * mk_blob(p, b, 250.0f));
+        col = mix(col, float3(0.78f, 1.0f, 0.48f), 0.46f * mk_blob(p, a, 270.0f));
+        col = mix(col, float3(0.62f, 0.91f, 0.88f), 0.46f * mk_blob(p, c, 230.0f));
+        col = mix(col, float3(0.055f, 0.227f, 0.165f), 0.055f * mk_dots(p));
+    } else if (style == 2) {
+        col = float3(0.055f, 0.227f, 0.165f);
+        col = mix(col, float3(0.20f, 0.44f, 0.24f), 0.65f * mk_blob(p, a, 330.0f));
+        col = mix(col, float3(0.13f, 0.30f, 0.33f), 0.60f * mk_blob(p, b, 300.0f));
+        col = mix(col, float3(0.67f, 1.0f, 0.27f), 0.08f * mk_dots(p));
+    } else if (style == 3) {
+        col = float3(0.671f, 1.0f, 0.267f);
+        col = mix(col, float3(0.90f, 1.0f, 0.72f), 0.75f * mk_blob(p, b, 340.0f));
+        col = mix(col, float3(0.52f, 0.92f, 0.52f), 0.50f * mk_blob(p, a, 300.0f));
+        col = mix(col, float3(0.055f, 0.227f, 0.165f), 0.07f * mk_dots(p));
+    } else {
+        col = float3(0.790f, 0.735f, 1.0f);
+        col = mix(col, float3(1.0f, 0.74f, 0.86f), 0.70f * mk_blob(p, a, 330.0f));
+        col = mix(col, float3(0.74f, 0.93f, 1.0f), 0.70f * mk_blob(p, b, 300.0f));
+        col = mix(col, float3(0.055f, 0.227f, 0.165f), 0.07f * mk_dots(p));
+    }
+    return col;
+}
+kernel void mark_bg_pass(device uchar4 *img [[buffer(0)]], constant BmCustomUni &u [[buffer(1)]],
+                         uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= u.rw || gid.y >= u.rh) return;
+    uint2 xy = uint2(u.x0, u.y0) + gid;
+    if (xy.x >= u.w || xy.y >= u.h) return;
+    float2 p = (float2(xy) + 0.5f) / u.scale;
+    float3 col = mk_ground(p, u.time_s, int(u.params[0] + 0.5f));
+    float wipe = u.params[1];
+    if (wipe >= 0.0f) {
+        float d = length(p - float2(u.params[2], u.params[3]));
+        col = mix(col, mk_ground(p, u.time_s, int(u.params[4] + 0.5f)), saturate(wipe - d + 0.5f));
+        float ring = exp(-pow((d - wipe) / 9.0f, 2.0f)) * saturate(1.0f - wipe / 1100.0f);
+        col = mix(col, float3(0.80f, 1.0f, 0.55f), saturate(ring));
+    }
+    col = saturate(col + (bm_ign(float2(xy)) - 0.5f) * (1.4f / 255.0f));
+    img[xy.y * u.stride + xy.x] = uchar4(uchar(col.b * 255.0f + 0.5f), uchar(col.g * 255.0f + 0.5f),
+                                         uchar(col.r * 255.0f + 0.5f), 255);
+}
+"
+
+/// The orb fills a square stamp four radii wide, centred on it, leaving room for shadow and halo.
+/// params: radius (pt), flow phase, halo strength, shadow strength, squash, thinking pulse.
+const ORB_MSL: str = "
+inline float mk_hash(float3 p) {
+    p = fract(p * 0.3183099f + float3(0.11f, 0.17f, 0.13f));
+    p *= 17.0f;
+    return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+inline float mk_noise(float3 x) {
+    float3 i = floor(x);
+    float3 f = fract(x);
+    f = f * f * (3.0f - 2.0f * f);
+    return mix(mix(mix(mk_hash(i + float3(0, 0, 0)), mk_hash(i + float3(1, 0, 0)), f.x),
+                   mix(mk_hash(i + float3(0, 1, 0)), mk_hash(i + float3(1, 1, 0)), f.x), f.y),
+               mix(mix(mk_hash(i + float3(0, 0, 1)), mk_hash(i + float3(1, 0, 1)), f.x),
+                   mix(mk_hash(i + float3(0, 1, 1)), mk_hash(i + float3(1, 1, 1)), f.x), f.y), f.z);
+}
+inline float mk_fbm(float3 p) {
+    return 0.62f * mk_noise(p) + 0.27f * mk_noise(p * 2.03f + 1.7f) + 0.11f * mk_noise(p * 4.01f + 3.1f);
+}
+kernel void mark_orb_pass(device uchar4 *img [[buffer(0)]], constant BmCustomUni &u [[buffer(1)]],
+                          uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= u.rw || gid.y >= u.rh || u.alpha <= 0.0f) return;
+    uint2 xy = uint2(u.x0, u.y0) + gid;
+    if (xy.x >= u.w || xy.y >= u.h) return;
+    float2 size = float2(u.rw_pt, u.rh_pt) * u.scale;
+    float2 p = float2(xy) + 0.5f - float2(u.rx, u.ry) * u.scale - 0.5f * size;
+    float R = max(u.params[0] * u.scale, 1.0f);
+    float flow = u.params[1];
+    float glow = u.params[2];
+    float shade = u.params[3];
+    float squash = u.params[4];
+    float think = u.params[5];
+    float2 axes = R * float2(1.0f + squash, 1.0f - squash);
+    float2 q = p / axes;
+    float r = length(q);
+    float sd = (r - 1.0f) * min(axes.x, axes.y);
+    float body = saturate(0.5f - sd);
+    float edge = 1.0f - smoothstep(0.58f, 0.99f, length(p) / (0.5f * size.x));
+
+    uint index = xy.y * u.stride + xy.x;
+    float4 d = float4(img[index].bgra) / 255.0f;
+    float3 c = bm_to_lin(d.rgb);
+    float a = d.a;
+
+    float2 f = (p - float2(0.0f, R * 1.36f)) / float2(R * 0.92f, R * 0.14f);
+    float sh = shade * 0.36f * exp(-dot(f, f) * 1.5f) * edge * u.alpha;
+    c *= 1.0f - sh;
+    a += sh * (1.0f - a);
+    float2 pool = (p - float2(R * 0.10f, R * 1.35f)) / float2(R * 0.40f, R * 0.065f);
+    float pk = shade * 0.55f * exp(-dot(pool, pool)) * edge * u.alpha;
+    c = mix(c, float3(0.42f, 0.90f, 0.55f), pk * 0.7f);
+    a += pk * 0.7f * (1.0f - a);
+
+    float out_d = max(sd, 0.0f);
+    float halo = glow * (0.42f * exp(-out_d / (R * 0.16f)) + 0.20f * exp(-out_d / (R * 0.62f))) * edge * u.alpha;
+    float3 halo_col = mix(float3(0.62f, 0.50f, 1.0f), float3(0.45f, 1.0f, 0.55f), saturate(q.y * 0.6f + 0.5f));
+    halo = saturate(halo) * (1.0f - body);
+    c = mix(c, halo_col, halo);
+    a += halo * (1.0f - a);
+
+    if (body > 0.0f) {
+        float2 s = q / max(r, 1.0f);
+        float3 n = float3(s, sqrt(saturate(1.0f - dot(s, s))));
+        float ang = flow * 0.45f;
+        float ca = cos(ang), sa = sin(ang);
+        float3 m = float3(ca * n.x + sa * n.z, n.y, -sa * n.x + ca * n.z);
+        float w1 = mk_fbm(m * 1.45f + float3(0.0f, flow * 0.13f, 0.0f));
+        float w2 = mk_fbm(m * 1.90f + w1 * 2.6f + float3(4.0f, 1.0f, flow * 0.08f));
+
+        float3 col = float3(0.855f, 0.895f, 0.895f);
+        col = mix(col, float3(0.73f, 0.62f, 1.0f), smoothstep(0.40f, 0.64f, w2));
+        col = mix(col, float3(0.72f, 0.96f, 1.0f), smoothstep(0.52f, 0.72f, w1));
+        float2 h = float2(s.x + (w2 - 0.5f) * 0.95f, s.y - 0.10f + (w1 - 0.5f) * 0.6f);
+        float heart = exp(-(h.x * h.x * 7.0f + h.y * h.y * 2.2f));
+        col = mix(col, float3(0.47f, 0.98f, 0.63f), saturate(heart * 1.35f));
+        float side = smoothstep(0.30f, 0.90f, r);
+        float ribbon = smoothstep(0.80f, 1.0f, sin(w2 * 15.0f + m.y * 2.6f));
+        col = mix(col, float3(0.50f, 0.26f, 0.80f), ribbon * side * 0.70f);
+        float rose = smoothstep(0.86f, 1.0f, sin(w1 * 18.0f - m.x * 3.6f + 1.7f));
+        col = mix(col, float3(0.98f, 0.56f, 0.84f), rose * 0.55f);
+
+        float rim = smoothstep(0.60f, 0.97f, r);
+        float ripple = sin(r * 54.0f + w1 * 10.0f);
+        col = mix(col, float3(0.66f, 0.72f, 0.71f) + 0.17f * ripple, rim * 0.50f);
+        float fres = pow(1.0f - n.z, 2.1f);
+        float3 film = 0.66f + 0.34f * cos(6.2831853f * (fres * 1.5f + w2 * 0.8f + float3(0.0f, 0.33f, 0.67f)));
+        col = mix(col, film, fres * 0.60f);
+        float lam = saturate(dot(n, normalize(float3(-0.45f, -0.62f, 0.64f))));
+        col *= 0.88f + 0.19f * lam;
+        col *= 1.0f - 0.24f * smoothstep(0.94f, 1.0f, r);
+        float3 lin = bm_to_lin(saturate(col));
+
+        float2 k = n.xy - float2(-0.38f, -0.52f);
+        float2 kr = float2(k.x * 0.81f - k.y * 0.59f, k.x * 0.59f + k.y * 0.81f);
+        lin += 0.78f * exp(-(kr.x * kr.x * 16.0f + kr.y * kr.y * 95.0f));
+        float2 k2 = n.xy - float2(-0.56f, -0.30f);
+        lin += 0.90f * exp(-dot(k2, k2) * 700.0f);
+        float bounce = exp(-pow((r - 0.92f) * 24.0f, 2.0f)) * saturate(dot(s, float2(0.42f, 0.90f)));
+        lin += bounce * float3(0.55f, 0.85f, 0.75f);
+        lin += think * heart * float3(0.20f, 0.55f, 0.12f) * (0.5f + 0.5f * sin(flow * 11.0f));
+
+        float k_body = body * u.alpha;
+        c = mix(c, saturate(lin), k_body);
+        a += k_body * (1.0f - a);
+    }
+    float3 enc = bm_to_srgb(c);
+    img[index] = uchar4(float4(enc.bgr, a) * 255.0f + 0.5f);
+}
+"
+
+fn bg_spec() -> bloodshot.gpu.CustomShaderSpec {
+    bloodshot.gpu.CustomShaderSpec { id: 0u32, name: "mark_bg", entry: "mark_bg_pass", msl: BG_MSL.clone() }
+}
+
+fn orb_spec() -> bloodshot.gpu.CustomShaderSpec {
+    bloodshot.gpu.CustomShaderSpec { id: 0u32, name: "mark_orb", entry: "mark_orb_pass", msl: ORB_MSL.clone() }
+}

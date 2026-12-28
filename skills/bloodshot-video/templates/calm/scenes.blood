@@ -1,0 +1,842 @@
+/// Every shot of the film. Each is a pure function of film seconds, cued to the narration.
+namespace bloodshot.__FILM__
+
+struct Film {
+    bg: bloodshot.gpu.ShaderId
+    orb: bloodshot.gpu.ShaderId
+    /// Display strings and their advance at 1 pt in the heavy face.
+    words: Vec<str>
+    widths: Vec<f32>
+}
+
+fn wide(r: Film, s: str, size_pt: f32) -> f32 {
+    for i in 0..r.words.len() {
+        if r.words[i] == s { return r.widths[i] * size_pt }
+    }
+    bloodshot.text_w(s, size_pt, ui.FACE_BOLD)
+}
+
+/// The largest size up to `base` at which `s` fits in `max_w`.
+fn fit(r: Film, s: str, base: f32, max_w: f32) -> f32 {
+    let w = wide(r, s, 1.0)
+    if w * base <= max_w { base } else { max_w / w }
+}
+
+fn ground(mut stage: bloodshot.Stage, r: Film, t: f32, style: f32, wipe: f32, wx: f32, wy: f32, inner: f32) {
+    let p = bloodshot.gpu.CustomParams.zero().set(0, style).set(1, wipe).set(2, wx).set(3, wy).set(4, inner)
+    stage.shader(ui.Rect.new(0.0, 0.0, 960.0, 540.0), r.bg.stamp(p), t, 1.0)
+}
+
+fn orb_stamp(mut stage: bloodshot.Stage, r: Film, cx: f32, cy: f32, radius: f32, t: f32,
+             glow: f32, shade: f32, squash: f32, think: f32) {
+    let side = radius * 4.0
+    let p = bloodshot.gpu.CustomParams.zero()
+        .set(0, radius).set(1, t).set(2, glow).set(3, shade).set(4, squash).set(5, think)
+    stage.shader(ui.Rect.new(cx - side * 0.5, cy - side * 0.5, side, side), r.orb.stamp(p), t, 1.0)
+}
+
+/// Stacked offsets behind the face colour, the way Optimizely sets a headline.
+fn extrude(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, s: str,
+           x: f32, y: f32, size_pt: f32, face_ink: ui.Color, depth_ink: ui.Color, depth: f32) {
+    let steps: u32 = 9u32
+    for i in 0u32..steps {
+        let k = depth * (steps - i).to_f32() / steps.to_f32()
+        text(mut v, mut stage, "${key}_d$i", s, x - k, y + k, size_pt, HEAVY, depth_ink)
+    }
+    text(mut v, mut stage, key, s, x, y, size_pt, HEAVY, face_ink)
+}
+
+/// A kicker and up to three display lines in the left column, with a lime marker behind one.
+fn headline(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, r: Film, key: str, t: f32,
+            start: f32, sh: Shot, kicker: str, a: str, b: str, c: str, marked: u32) {
+    let max_w: f32 = 350.0
+    let size = std.num.min<f32>(std.num.min<f32>(fit(r, a, 72.0, max_w), fit(r, b, 72.0, max_w)),
+                                fit(r, c, 72.0, max_w))
+    let lh = size * 1.02
+    let count: u32 = if c.len > 0 { 3u32 } else { 2u32 }
+    let top = 268.0 - lh * count.to_f32() * 0.5
+    let k = out5(seg(t, start, 0.45))
+    open(mut stage, v, sh, Pose { y: (1.0 - k) * 14.0, a: seg(t, start, 0.2) })
+    box(mut v, "${key}_kdot", 60.0, top - 27.0, 9.0, 9.0, 4.5, leaf())
+    text(mut v, mut stage, "${key}_k", kicker, 76.0, top - 31.0, 14.0, ui.FACE_BOLD, leaf())
+    close(mut stage, v)
+    for i in 0u32..count {
+        let s = match i {
+            0u32 => a.clone()
+            1u32 => b.clone()
+            _ => c.clone()
+        }
+        let at = start + 0.08 + i.to_f32() * 0.13
+        let u = out5(seg(t, at, 0.55))
+        let y = top + lh * i.to_f32()
+        open(mut stage, v, sh, Pose { y: (1.0 - u) * 34.0, a: seg(t, at, 0.22) })
+        if i == marked {
+            let m = inout(seg(t, at + 0.35, 0.45))
+            box(mut v, "${key}_mk", 52.0, y + size * 0.60, (wide(r, s, size) + 20.0) * m, size * 0.40, 6.0, lime())
+        }
+        text(mut v, mut stage, "${key}_l$i", s, 58.0, y, size, HEAVY, forest())
+        close(mut stage, v)
+    }
+}
+
+/// Screen shake from each card landing.
+fn shake(t: f32) -> f32 {
+    let hits: [f32; 6] = [4.07, 5.14, 6.63, 7.95, 9.58, 10.90]
+    let y: f32 = 0.0
+    for i in 0..hits.len {
+        let d = t - hits[i]
+        if d >= 0.0 && d < 0.5 { y += std.f32.exp(-d * 13.0) * std.f32.sin(d * 55.0) * 7.0 }
+    }
+    y
+}
+
+/// The layer pose of a pile card: slam in, drift, tremble, then get blown away by the orb.
+fn pile_pose(t: f32, at: f32, cx: f32, cy: f32, rot: f32, seed: f32) -> Pose {
+    let u = out5(seg(t, at, 0.42))
+    let tremble = seg(t, 11.7, 1.0)
+    let blast = out3(seg(t, 13.0, 0.75))
+    let dx = cx - 480.0
+    let dy = cy - 270.0
+    let len = std.num.max<f32>(std.f32.sqrt(dx * dx + dy * dy), 40.0)
+    Pose {
+        x: std.f32.sin(t * 43.0 + seed) * 1.8 * tremble + dx / len * 760.0 * blast
+        y: std.f32.sin(t * 1.4 + seed) * 2.2 + shake(t) + dy / len * 620.0 * blast - (1.0 - u) * 30.0
+        ax: cx, ay: cy
+        s: 1.0 + (1.0 - u) * 0.42 - blast * 0.2
+        r: rot + (1.0 - u) * rot * 2.0 + blast * rot * 7.0
+        a: seg(t, at, 0.1) * (1.0 - seg(t, 13.1, 0.4))
+    }
+}
+
+fn card_title(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, s: str, x: f32, y: f32) {
+    text(mut v, mut stage, key, s, x, y, 18.0, ui.FACE_BOLD, forest())
+}
+
+fn bars(mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, w: f32, n: u32, gap: f32) {
+    for i in 0u32..n {
+        let k: f32 = 1.0 - 0.45 * rnd(i + 3u32)
+        box(mut v, "${key}$i", x, y + gap * i.to_f32(), w * k, 8.0, 4.0, line())
+    }
+}
+
+fn pile_cards(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: f32) {
+    if t >= 4.07 {
+        open(mut stage, v, still(), pile_pose(t, 4.07, 214.0, 250.0, -7.0, 1.0))
+        card(mut v, "c1", 92.0, 150.0, 244.0, 200.0, 18.0, paper())
+        card_title(mut v, mut stage, "c1t", "Campaign brief", 114.0, 172.0)
+        bars(mut v, "c1b", 114.0, 214.0, 200.0, 4u32, 19.0)
+        box(mut v, "c1p", 114.0, 303.0, 92.0, 26.0, 13.0, amber())
+        text_c(mut v, mut stage, "c1pt", "Due Tuesday", 160.0, 308.0, 12.0, ui.FACE_BOLD, forest())
+        close(mut stage, v)
+    }
+    if t >= 5.14 {
+        open(mut stage, v, still(), pile_pose(t, 5.14, 742.0, 240.0, 6.0, 2.0))
+        card(mut v, "c2", 612.0, 140.0, 262.0, 204.0, 18.0, paper())
+        for i in 0u32..3u32 {
+            box(mut v, "c2d$i", 628.0 + 14.0 * i.to_f32(), 154.0, 8.0, 8.0, 4.0, line())
+        }
+        box(mut v, "c2h", 628.0, 172.0, 230.0, 86.0, 10.0, mint())
+        card_title(mut v, mut stage, "c2t", "Landing page", 642.0, 196.0)
+        box(mut v, "c2btn", 642.0, 228.0, 82.0, 18.0, 9.0, leaf())
+        bars(mut v, "c2b", 628.0, 274.0, 230.0, 3u32, 19.0)
+        close(mut stage, v)
+    }
+    if t >= 6.63 {
+        for i in 0u32..12u32 {
+            let col = (i % 4u32).to_f32()
+            let row = (i / 4u32).to_f32()
+            let cx = 386.0 + col * 62.0 + (rnd(i) - 0.5) * 16.0
+            let cy = 166.0 + row * 80.0 + (rnd(i + 40u32) - 0.5) * 16.0
+            let at = 6.63 + i.to_f32() * 0.055
+            if t < at { continue }
+            open(mut stage, v, still(), pile_pose(t, at, cx, cy, (rnd(i + 9u32) - 0.5) * 26.0, i.to_f32()))
+            let fill = match i % 4u32 {
+                0u32 => coral()
+                1u32 => sky()
+                2u32 => lavender()
+                _ => lime()
+            }
+            card(mut v, "ad$i", cx - 31.0, cy - 37.0, 62.0, 74.0, 10.0, fill)
+            box(mut v, "ads$i", cx - 9.0, cy - 25.0, 18.0, 18.0, 9.0, paper())
+            box(mut v, "adl$i", cx - 21.0, cy + 6.0, 42.0, 6.0, 3.0, forest())
+            box(mut v, "adm$i", cx - 21.0, cy + 18.0, 28.0, 6.0, 3.0, alpha(forest(), 0.5))
+            close(mut stage, v)
+        }
+    }
+    if t >= 7.95 {
+        open(mut stage, v, still(), pile_pose(t, 7.95, 262.0, 404.0, 4.0, 3.0))
+        card(mut v, "c3", 122.0, 348.0, 280.0, 112.0, 18.0, paper())
+        card_title(mut v, mut stage, "c3t", "5 languages", 144.0, 366.0)
+        let codes: [str; 5] = ["EN", "DE", "FR", "ES", "JA"]
+        for i in 0..codes.len {
+            let x = 144.0 + 48.0 * i.to_f32()
+            let fill = if i % 2 == 0 { lime() } else { lavender() }
+            box(mut v, "c3c$i", x, 406.0, 40.0, 30.0, 15.0, fill)
+            text_c(mut v, mut stage, "c3ct$i", codes[i], x + 20.0, 413.0, 13.0, ui.FACE_BOLD, forest())
+        }
+        close(mut stage, v)
+    }
+    if t >= 9.58 {
+        open(mut stage, v, still(), pile_pose(t, 9.58, 760.0, 402.0, -5.0, 4.0))
+        card(mut v, "c4", 628.0, 338.0, 264.0, 138.0, 18.0, paper())
+        card_title(mut v, mut stage, "c4t", "A/B test", 650.0, 356.0)
+        box(mut v, "c4a", 650.0, 390.0, 106.0, 64.0, 10.0, mint())
+        box(mut v, "c4b", 764.0, 390.0, 106.0, 64.0, 10.0, lavender())
+        text_c(mut v, mut stage, "c4at", "A", 703.0, 408.0, 24.0, ui.FACE_BOLD, forest())
+        text_c(mut v, mut stage, "c4bt", "B", 817.0, 408.0, 24.0, ui.FACE_BOLD, forest())
+        close(mut stage, v)
+    }
+    if t >= 10.90 {
+        open(mut stage, v, still(), pile_pose(t, 10.90, 480.0, 292.0, -2.0, 5.0))
+        card(mut v, "c5", 330.0, 188.0, 300.0, 208.0, 20.0, forest())
+        text(mut v, mut stage, "c5t", "Results deck", 354.0, 210.0, 24.0, ui.FACE_BOLD, paper())
+        let hs: [f32; 6] = [34.0, 52.0, 44.0, 70.0, 62.0, 90.0]
+        for i in 0..hs.len {
+            box(mut v, "c5b$i", 356.0 + 42.0 * i.to_f32(), 356.0 - hs[i], 28.0, hs[i], 5.0, lime())
+        }
+        text(mut v, mut stage, "c5s", "Due Friday, 9:00", 354.0, 366.0, 13.0, ui.FACE_SEMIBOLD, mint())
+        close(mut stage, v)
+    }
+}
+
+fn opening(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, r: Film, t: f32) {
+    if t < 4.2 {
+        open(mut stage, v, still(), Pose { a: seg(t, 0.25, 0.5) * (1.0 - seg(t, 3.55, 0.4)) })
+        let blink: f32 = if std.f32.floor(t * 2.0) % 2.0 == 0.0 { 1.0 } else { 0.25 }
+        box(mut v, "rec", 391.0, 148.0, 8.0, 8.0, 4.0, alpha(lime(), blink))
+        text(mut v, mut stage, "date", "MONDAY  9:02 AM", 410.0, 143.0, 15.0, ui.FACE_MONO, alpha(paper(), 0.85))
+        close(mut stage, v)
+    }
+    if t >= 1.85 && t < 13.5 {
+        let up = inout(seg(t, 3.55, 0.6))
+        let gone = seg(t, 11.85, 0.35)
+        let size: f32 = 92.0
+        let lines: [str; 2] = ["Your launch is", "on Friday."]
+        let starts: [f32; 2] = [1.90, 2.45]
+        for i in 0..lines.len {
+            let u = out5(seg(t, starts[i], 0.6))
+            let y = 182.0 + 94.0 * i.to_f32()
+            open(mut stage, v, still(), Pose {
+                y: (1.0 - u) * 46.0 - up * 188.0, ax: 480.0, ay: 230.0, s: 1.0 - up * 0.60
+                a: seg(t, starts[i], 0.2) * (1.0 - gone)
+            })
+            let ink = if i == 0 { paper() } else { lime() }
+            text(mut v, mut stage, "open$i", lines[i], 480.0 - wide(r, lines[i], size) * 0.5, y, size, HEAVY, ink)
+            close(mut stage, v)
+        }
+    }
+    if t >= 4.0 && t < 13.6 { pile_cards(mut v, mut stage, t) }
+    if t >= 11.7 && t < 13.4 {
+        open(mut stage, v, still(), Pose { a: 0.40 * seg(t, 11.7, 0.8) * (1.0 - seg(t, 13.0, 0.3)) })
+        box(mut v, "veil", 0.0, 0.0, 960.0, 540.0, 0.0, rgb(4u8, 14u8, 10u8))
+        close(mut stage, v)
+    }
+}
+
+/// Rings and sparks thrown off when the orb lands.
+fn impact(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: f32) {
+    if t < 13.0 || t >= 14.6 { return }
+    open(mut stage, v, still(), Pose {})
+    for i in 0u32..2u32 {
+        let u = seg(t, 13.0 + 0.2 * i.to_f32(), 0.9)
+        if u > 0.0 && u < 1.0 {
+            ring(mut v, "pulse$i", 480.0, 205.0, 96.0 + 300.0 * out3(u), 3.0 * (1.0 - u) + 0.5,
+                 alpha(leaf(), (1.0 - u) * 0.7))
+        }
+    }
+    let d = t - 13.0
+    for i in 0u32..54u32 {
+        let ang = rnd(i + 11u32) * 6.2831853
+        let speed = 190.0 + 330.0 * rnd(i + 70u32)
+        let travel = (1.0 - std.f32.exp(-d * 3.4)) / 3.4 * speed
+        let x = 480.0 + std.f32.cos(ang) * (100.0 + travel)
+        let y = 205.0 + std.f32.sin(ang) * (100.0 + travel * 0.85) + 90.0 * d * d
+        let size = (3.0 + 7.0 * rnd(i + 140u32)) * (1.0 - seg(t, 13.5, 0.9))
+        let fill = match i % 4u32 {
+            0u32 => leaf()
+            1u32 => lavender()
+            2u32 => pink()
+            _ => lime()
+        }
+        box(mut v, "spark$i", x - size * 0.5, y - size * 0.5, size, size, size * 0.5, fill)
+    }
+    close(mut stage, v)
+}
+
+fn meet(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, r: Film, t: f32) {
+    let out = in3(seg(t, 17.55, 0.4))
+    let size: f32 = 118.0
+    let w1 = wide(r, "Meet ", size)
+    let x0 = 480.0 - (w1 + wide(r, "Mark.", size)) * 0.5
+    let starts: [f32; 2] = [13.27, 13.55]
+    for i in 0..starts.len {
+        let u = seg(t, starts[i], 0.5)
+        if u <= 0.0 { continue }
+        let x = if i == 0 { x0 } else { x0 + w1 }
+        open(mut stage, v, still(), Pose {
+            y: -out * 40.0, ax: x + 100.0, ay: 390.0, s: 1.0 + (1.0 - out5(u)) * 0.45
+            a: seg(t, starts[i], 0.12) * (1.0 - out)
+        })
+        if i == 0 {
+            text(mut v, mut stage, "meet", "Meet", x, 318.0, size, HEAVY, forest())
+        } else {
+            extrude(mut v, mut stage, "mark", "Mark.", x, 318.0, size, lime(), forest(), 9.0)
+        }
+        close(mut stage, v)
+    }
+    let words: [str; 7] = ["The", "AI", "assistant", "built", "into", "Optimizely."  , ""]
+    let at: [f32; 7] = [15.26, 15.55, 15.80, 16.35, 16.65, 16.92, 99.0]
+    let sub: f32 = 27.0
+    let total = adv("The AI assistant built into Optimizely.", sub, ui.FACE_SEMIBOLD)
+    let x = 480.0 - total * 0.5
+    let used: str = ""
+    for i in 0..6 {
+        let u = out3(seg(t, at[i], 0.35))
+        let wx = x + adv(used, sub, ui.FACE_SEMIBOLD)
+        open(mut stage, v, still(), Pose { y: (1.0 - u) * 12.0 - out * 30.0, a: seg(t, at[i], 0.2) * (1.0 - out) })
+        text(mut v, mut stage, "sub$i", words[i], wx, 468.0, sub, ui.FACE_SEMIBOLD, forest())
+        close(mut stage, v)
+        used.push(words[i])
+        used.push(" ")
+    }
+}
+
+fn composer(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: f32, sh: Shot) {
+    let ask: str = "Draft the campaign brief for our spring launch"
+    let sent = inout(seg(t, 20.75, 0.4))
+    let typed = std.num.min<u64>(ask.len, (std.num.max<f32>(t - 18.6, 0.0) / 0.033).to_u64())
+    let enter = out5(seg(t, 18.15, 0.55))
+    let y = mixf(232.0, 46.0, sent)
+    let h = mixf(84.0, 52.0, sent)
+    let fill = bloodshot.mix_color(paper(), forest(), sent)
+    let ink = bloodshot.mix_color(forest(), paper(), sent)
+    open(mut stage, v, sh, Pose { y: (1.0 - enter) * 60.0, a: seg(t, 18.15, 0.25) })
+    card(mut v, "comp", 430.0, y, 482.0, h, 24.0, fill)
+    let ty = y + h * 0.5 - 11.0
+    if typed == 0 {
+        text(mut v, mut stage, "ph", "Ask Mark anything", 454.0, ty, 16.5, ui.FACE_MEDIUM, alpha(moss(), 0.75))
+    } else {
+        text(mut v, mut stage, "ask", ask[0..typed], 454.0, ty, 16.5, ui.FACE_MEDIUM, ink)
+    }
+    if sent < 0.05 {
+        let caret = 455.0 + adv(ask[0..typed], 16.5, ui.FACE_MEDIUM)
+        let on: f32 = if typed < ask.len || std.f32.floor(t * 2.4) % 2.0 == 0.0 { 1.0 } else { 0.0 }
+        box(mut v, "caret", caret, ty + 1.0, 2.0, 19.0, 1.0, alpha(leaf(), on))
+        let press = std.f32.sin(seg(t, 20.55, 0.22) * 3.14159)
+        let br = 21.0 - 4.0 * press
+        box(mut v, "send", 876.0 - br, y + h * 0.5 - br, 2.0 * br, 2.0 * br, br, lime())
+        text_c(mut v, mut stage, "arrow", "↑", 876.0, y + h * 0.5 - 14.0, 21.0, ui.FACE_BOLD, forest())
+    }
+    close(mut stage, v)
+}
+
+fn brief(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, r: Film, t: f32) {
+    let sh = shot(t, 18.0, 23.0)
+    headline(mut v, mut stage, r, "h1", t, 18.2, sh, "PLAN", "Start with", "the brief.", "", 1u32)
+    composer(mut v, mut stage, t, sh)
+    let ask_u = out5(seg(t, 20.28, 0.3))
+    if t >= 20.28 && t < 20.8 {
+        open(mut stage, v, sh, Pose { y: (1.0 - ask_u) * 8.0, a: ask_u })
+        text(mut v, mut stage, "just", "Just ask.", 448.0, 330.0, 20.0, ui.FACE_BOLD, leaf())
+        close(mut stage, v)
+    }
+    if t < 20.85 { return }
+    let u = out5(seg(t, 20.85, 0.5))
+    open(mut stage, v, sh, Pose { y: (1.0 - u) * 70.0, a: seg(t, 20.85, 0.25) })
+    card(mut v, "doc", 430.0, 112.0, 482.0, 380.0, 22.0, paper())
+    text(mut v, mut stage, "dt", "Spring launch · Campaign brief", 456.0, 134.0, 21.0, ui.FACE_BOLD, forest())
+    box(mut v, "tag", 456.0, 170.0, 130.0, 24.0, 12.0, mint())
+    text_c(mut v, mut stage, "tagt", "Stride · sample", 521.0, 175.0, 11.5, ui.FACE_BOLD, leaf())
+    close(mut stage, v)
+    let heads: [str; 4] = ["GOAL", "AUDIENCE", "CHANNELS", "TIMELINE"]
+    let bodies: [str; 4] = [
+        "Grow sign-ups for the new trail collection"
+        "Weekend hikers and first-time trail runners"
+        "Email · Paid social · Landing page"
+        "Teaser Tuesday · Launch Friday"
+    ]
+    for i in 0..heads.len {
+        let at = 21.20 + 0.33 * i.to_f32()
+        if t < at { continue }
+        let k = out5(seg(t, at, 0.4))
+        let y = 210.0 + 62.0 * i.to_f32()
+        open(mut stage, v, sh, Pose { x: (1.0 - k) * 24.0, a: seg(t, at, 0.2) })
+        box(mut v, "bar$i", 456.0, y + 2.0, 4.0, 40.0, 2.0, lime())
+        text(mut v, mut stage, "sh$i", heads[i], 472.0, y, 11.5, ui.FACE_BOLD, leaf())
+        text(mut v, mut stage, "sb$i", bodies[i], 472.0, y + 19.0, 16.0, ui.FACE_MEDIUM, forest())
+        close(mut stage, v)
+    }
+    if t >= 22.5 {
+        let k = back(seg(t, 22.5, 0.35))
+        open(mut stage, v, sh, Pose { ax: 832.0, ay: 468.0, s: k, a: seg(t, 22.5, 0.12) })
+        box(mut v, "ready", 766.0, 453.0, 132.0, 30.0, 15.0, lime())
+        text_c(mut v, mut stage, "readyt", "✓  Ready to edit", 832.0, 460.0, 12.5, ui.FACE_BOLD, forest())
+        close(mut stage, v)
+    }
+}
+
+/// Two overlapping peaks with a snow cap, inside the box `x, y, w, h`.
+fn peaks(mut stage: bloodshot.Stage, x: f32, y: f32, w: f32, h: f32, far: ui.Color, near: ui.Color) {
+    let base = y + h
+    stage.fill_polygon([
+        ui.canvas.Pt { x: x, y: base }, ui.canvas.Pt { x: x + w * 0.34, y: y + h * 0.18 }
+        ui.canvas.Pt { x: x + w * 0.68, y: base }
+    ], far, 1.0)
+    stage.fill_polygon([
+        ui.canvas.Pt { x: x + w * 0.30, y: base }, ui.canvas.Pt { x: x + w * 0.67, y: y }
+        ui.canvas.Pt { x: x + w, y: base }
+    ], near, 1.0)
+}
+
+fn brand(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, r: Film, t: f32) {
+    let sh = shot(t, 23.0, 26.0)
+    headline(mut v, mut stage, r, "h2", t, 23.1, sh, "CREATE", "Every asset,", "on your", "brand.", 2u32)
+    let grey = rgb(232u8, 236u8, 232u8)
+    let ghost = rgb(196u8, 204u8, 198u8)
+    // Email banner.
+    let c1 = inout(seg(t, 24.30, 0.40))
+    let u1 = back(seg(t, 23.12, 0.5))
+    open(mut stage, v, sh, Pose { y: (1.0 - u1) * 50.0, a: seg(t, 23.12, 0.2) })
+    card(mut v, "em", 438.0, 104.0, 474.0, 150.0, 18.0, paint(grey, sand(), c1))
+    peaks(mut stage, 700.0, 140.0, 212.0, 114.0, paint(ghost, sky(), c1), paint(ghost, slate(), c1))
+    text(mut v, mut stage, "emw", "stride.", 462.0, 122.0, 19.0, ui.FACE_BOLD, paint(ghost, slate(), c1))
+    text(mut v, mut stage, "emh1", "Explore like", 462.0, 153.0, 25.0, ui.FACE_BOLD, paint(ghost, slate(), c1))
+    text(mut v, mut stage, "emh2", "never before.", 462.0, 182.0, 25.0, ui.FACE_BOLD, paint(ghost, slate(), c1))
+    box(mut v, "emb", 462.0, 218.0, 108.0, 24.0, 12.0, paint(ghost, coral(), c1))
+    text_c(mut v, mut stage, "embt", "Shop the trail", 516.0, 223.0, 11.0, ui.FACE_BOLD, paper())
+    close(mut stage, v)
+    // Social square.
+    let c2 = inout(seg(t, 24.46, 0.40))
+    let u2 = back(seg(t, 23.27, 0.5))
+    open(mut stage, v, sh, Pose { y: (1.0 - u2) * 50.0, a: seg(t, 23.27, 0.2) })
+    card(mut v, "sq", 438.0, 270.0, 230.0, 222.0, 18.0, paint(grey, slate(), c2))
+    box(mut v, "sun", 588.0, 298.0, 52.0, 52.0, 26.0, paint(ghost, coral(), c2))
+    peaks(mut stage, 438.0, 372.0, 230.0, 104.0, paint(ghost, sky(), c2), paint(ghost, sand(), c2))
+    text(mut v, mut stage, "sqh1", "Trail", 460.0, 292.0, 36.0, HEAVY, paint(ghost, paper(), c2))
+    text(mut v, mut stage, "sqh2", "season", 460.0, 328.0, 36.0, HEAVY, paint(ghost, paper(), c2))
+    close(mut stage, v)
+    // Story ad.
+    let c3 = inout(seg(t, 24.62, 0.40))
+    let u3 = back(seg(t, 23.42, 0.5))
+    open(mut stage, v, sh, Pose { y: (1.0 - u3) * 50.0, a: seg(t, 23.42, 0.2) })
+    card(mut v, "st", 682.0, 270.0, 230.0, 222.0, 18.0, paint(grey, coral(), c3))
+    text(mut v, mut stage, "sth0", "NEW", 704.0, 292.0, 13.0, ui.FACE_BOLD, paint(ghost, sand(), c3))
+    text(mut v, mut stage, "sth1", "Summit", 704.0, 312.0, 36.0, HEAVY, paint(ghost, slate(), c3))
+    text(mut v, mut stage, "sth2", "collection", 704.0, 348.0, 36.0, HEAVY, paint(ghost, slate(), c3))
+    peaks(mut stage, 682.0, 402.0, 230.0, 74.0, paint(ghost, sand(), c3), paint(ghost, slate(), c3))
+    close(mut stage, v)
+    // The brand kit that paints them.
+    if t >= 23.85 {
+        let k = back(seg(t, 23.85, 0.45))
+        open(mut stage, v, sh, Pose { y: (k - 1.0) * 30.0, a: seg(t, 23.85, 0.15) })
+        card(mut v, "kit", 646.0, 46.0, 266.0, 44.0, 22.0, paper())
+        text(mut v, mut stage, "kitt", "Stride brand kit", 666.0, 58.0, 14.0, ui.FACE_BOLD, forest())
+        let sw: [ui.Color; 4] = [coral(), slate(), sand(), sky()]
+        for i in 0..sw.len {
+            box(mut v, "swb$i", 801.0 + 25.0 * i.to_f32(), 57.0, 22.0, 22.0, 11.0, line())
+            box(mut v, "sw$i", 803.0 + 25.0 * i.to_f32(), 59.0, 18.0, 18.0, 9.0, sw[i])
+        }
+        close(mut stage, v)
+    }
+}
+
+fn markets(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, r: Film, t: f32) {
+    let sh = shot(t, 26.0, 29.5)
+    headline(mut v, mut stage, r, "h3", t, 26.1, sh, "LOCALIZE", "Every market,", "in its own", "language.", 2u32)
+    let codes: [str; 5] = ["EN", "DE", "FR", "ES", "JA"]
+    let phrases: [str; 5] = [
+        "Explore like never before."
+        "Entdecke wie nie zuvor."
+        "Explorez comme jamais."
+        "Explora como nunca."
+        "かつてない冒険へ。"
+    ]
+    let at: [f32; 5] = [26.35, 27.20, 27.50, 27.80, 28.10]
+    for i in 0..codes.len {
+        if t < at[i] { continue }
+        let u = back(seg(t, at[i], 0.5))
+        let y = 62.0 + 86.0 * i.to_f32()
+        open(mut stage, v, sh, Pose { x: (1.0 - u) * 120.0, a: seg(t, at[i], 0.18) })
+        card(mut v, "row$i", 440.0, y, 472.0, 72.0, 18.0, paper())
+        let fill = match i {
+            0 => lime()
+            1 => lavender()
+            2 => pink()
+            3 => amber()
+            _ => teal()
+        }
+        box(mut v, "chip$i", 456.0, y + 14.0, 44.0, 44.0, 22.0, fill)
+        text_c(mut v, mut stage, "code$i", codes[i], 478.0, y + 28.0, 13.0, ui.FACE_BOLD, forest())
+        text(mut v, mut stage, "phr$i", phrases[i], 518.0, y + 23.0, 22.0, ui.FACE_BOLD, forest())
+        let note = if i == 0 { "original" } else { "✓" }
+        text(mut v, mut stage, "note$i", note, if i == 0 { 836.0 } else { 876.0 }, y + 28.0, 13.0,
+             ui.FACE_SEMIBOLD, moss())
+        close(mut stage, v)
+    }
+}
+
+fn page(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, x: f32, label: str,
+        h1: str, h2: str, cta: str, suggested: bool) {
+    card(mut v, "${key}p", x, 70.0, 228.0, 276.0, 16.0, paper())
+    for i in 0u32..3u32 {
+        box(mut v, "${key}d$i", x + 14.0 + 12.0 * i.to_f32(), 82.0, 7.0, 7.0, 3.5, line())
+    }
+    box(mut v, "${key}hero", x + 12.0, 100.0, 204.0, 106.0, 10.0, sand())
+    peaks(mut stage, x + 40.0, 130.0, 164.0, 76.0, sky(), slate())
+    text(mut v, mut stage, "${key}h1", h1, x + 14.0, 218.0, 17.0, ui.FACE_BOLD, forest())
+    text(mut v, mut stage, "${key}h2", h2, x + 14.0, 238.0, 17.0, ui.FACE_BOLD, forest())
+    let w: f32 = if suggested { 200.0 } else { 90.0 }
+    let fill = if suggested { coral() } else { rgb(178u8, 190u8, 182u8) }
+    box(mut v, "${key}cta", x + 14.0, 272.0, w, 30.0, 15.0, fill)
+    text_c(mut v, mut stage, "${key}ct", cta, x + 14.0 + w * 0.5, 280.0, 12.0, ui.FACE_BOLD, paper())
+    let chip = if suggested { lime() } else { mint() }
+    box(mut v, "${key}lb", x + 14.0, 312.0, 112.0, 22.0, 11.0, chip)
+    text_c(mut v, mut stage, "${key}lt", label, x + 70.0, 316.0, 11.0, ui.FACE_BOLD, forest())
+}
+
+fn experiment(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, r: Film, t: f32) {
+    let sh = shot(t, 29.5, 34.5)
+    if t < 31.65 {
+        let leave = Shot { a: sh.a * (1.0 - seg(t, 31.45, 0.2)), ..sh }
+        headline(mut v, mut stage, r, "h4", t, 29.6, leave, "TEST", "Not sure", "what to test?", "", 1u32)
+    } else {
+        headline(mut v, mut stage, r, "h5", t, 31.65, sh, "TEST", "Mark suggests", "the experiment.", "", 1u32)
+    }
+    let split = inout(seg(t, 31.75, 0.6))
+    let enter = out5(seg(t, 29.7, 0.6))
+    if split > 0.0 {
+        open(mut stage, v, sh, Pose { a: seg(t, 31.75, 0.2) })
+        page(mut v, mut stage, "b", mixf(560.0, 684.0, split), "B · Suggested",
+             "Your first trail,", "made easy.", "Find your starter kit", true)
+        close(mut stage, v)
+    }
+    open(mut stage, v, sh, Pose { y: (1.0 - enter) * 60.0, a: seg(t, 29.7, 0.25) })
+    page(mut v, mut stage, "a", mixf(560.0, 440.0, split), "A · Current",
+         "Explore like", "never before.", "Shop now", false)
+    close(mut stage, v)
+    if t >= 32.45 {
+        let u = out5(seg(t, 32.45, 0.5))
+        open(mut stage, v, sh, Pose { y: (1.0 - u) * 40.0, a: seg(t, 32.45, 0.2) })
+        card(mut v, "hyp", 440.0, 362.0, 472.0, 128.0, 18.0, forest())
+        text(mut v, mut stage, "hk", "HYPOTHESIS", 462.0, 378.0, 11.5, ui.FACE_BOLD, lime())
+        text(mut v, mut stage, "h1a", "A benefit-led headline and one clear button", 462.0, 400.0, 17.0,
+             ui.FACE_SEMIBOLD, paper())
+        text(mut v, mut stage, "h1b", "will lift sign-ups.", 462.0, 422.0, 17.0, ui.FACE_SEMIBOLD, paper())
+        box(mut v, "met", 462.0, 452.0, 176.0, 26.0, 13.0, lime())
+        text_c(mut v, mut stage, "mett", "Primary metric: sign-ups", 550.0, 458.0, 11.5, ui.FACE_BOLD, forest())
+        close(mut stage, v)
+    }
+}
+
+fn deck(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, r: Film, t: f32) {
+    let sh = shot(t, 34.5, 38.0)
+    headline(mut v, mut stage, r, "h6", t, 34.6, sh, "REPORT", "Results in.", "Deck done.", "", 1u32)
+    let enter = out5(seg(t, 34.6, 0.55))
+    open(mut stage, v, sh, Pose { y: (1.0 - enter) * 50.0, a: seg(t, 34.6, 0.22) })
+    card(mut v, "chart", 510.0, 58.0, 330.0, 226.0, 18.0, paper())
+    text(mut v, mut stage, "ct", "Sign-ups by variant", 532.0, 76.0, 16.0, ui.FACE_BOLD, forest())
+    text(mut v, mut stage, "cs", "Sample data", 752.0, 79.0, 11.0, ui.FACE_SEMIBOLD, moss())
+    let ga = out3(seg(t, 34.85, 0.7))
+    let gb = back(seg(t, 35.05, 0.8))
+    box(mut v, "axis", 540.0, 250.0, 270.0, 2.0, 1.0, line())
+    box(mut v, "ba", 586.0, 250.0 - 82.0 * ga, 64.0, 82.0 * ga, 8.0, rgb(178u8, 196u8, 184u8))
+    box(mut v, "bb", 700.0, 250.0 - 128.0 * gb, 64.0, 128.0 * gb, 8.0, lime())
+    text_c(mut v, mut stage, "la", "A", 618.0, 258.0, 13.0, ui.FACE_BOLD, forest())
+    text_c(mut v, mut stage, "lb", "B", 732.0, 258.0, 13.0, ui.FACE_BOLD, forest())
+    close(mut stage, v)
+    let titles: [str; 4] = ["Summary", "What we tested", "What we learned", "Next test"]
+    for i in 0..titles.len {
+        let at = 35.55 + 0.14 * i.to_f32()
+        if t < at { continue }
+        let u = back(seg(t, at, 0.6))
+        let fx = 454.0 + 118.0 * i.to_f32()
+        let rot = -10.0 + 6.67 * i.to_f32()
+        let lift: f32 = if i == 0 || i == 3 { 20.0 } else { 0.0 }
+        open(mut stage, v, sh, Pose {
+            x: (675.0 - fx - 56.0) * (1.0 - u), y: (1.0 - u) * -120.0, ax: fx + 56.0, ay: 450.0
+            r: rot * u, s: mixf(0.5, 1.0, u), a: seg(t, at, 0.14)
+        })
+        let dark = i == 0
+        card(mut v, "sl$i", fx, 334.0 + lift, 126.0, 150.0, 12.0, if dark { forest() } else { paper() })
+        text(mut v, mut stage, "slt$i", titles[i], fx + 10.0, 348.0 + lift, 12.0, ui.FACE_BOLD,
+             if dark { paper() } else { forest() })
+        for j in 0u32..3u32 {
+            box(mut v, "slb${i}_$j", fx + 10.0, 376.0 + lift + 13.0 * j.to_f32(), 100.0 - 18.0 * j.to_f32(), 6.0, 3.0,
+                if dark { alpha(mint(), 0.55) } else { line() })
+        }
+        for j in 0u32..4u32 {
+            let h = 12.0 + 8.0 * j.to_f32()
+            box(mut v, "slc${i}_$j", fx + 12.0 + 26.0 * j.to_f32(), 468.0 + lift - h, 16.0, h, 3.0,
+                if j == 3u32 { lime() } else { alpha(leaf(), 0.55) })
+        }
+        close(mut stage, v)
+    }
+}
+
+fn agent(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, r: Film, t: f32) {
+    let sh = shot(t, 38.0, 43.0)
+    if t < 39.55 {
+        let leave = Shot { a: sh.a * (1.0 - seg(t, 39.35, 0.2)), ..sh }
+        headline(mut v, mut stage, r, "h7", t, 38.1, leave, "AUTOMATE", "The work", "you repeat?", "", 1u32)
+    } else {
+        headline(mut v, mut stage, r, "h8", t, 39.55, sh, "AUTOMATE", "Hand it to", "an agent.", "", 1u32)
+    }
+    let enter = out5(seg(t, 38.15, 0.55))
+    open(mut stage, v, sh, Pose { y: (1.0 - enter) * 60.0, a: seg(t, 38.15, 0.25) })
+    card(mut v, "ag", 452.0, 46.0, 452.0, 446.0, 24.0, paper())
+    text(mut v, mut stage, "agt", "Weekly campaign report", 530.0, 68.0, 20.0, ui.FACE_BOLD, forest())
+    text(mut v, mut stage, "ags", "Agent · runs every Monday, 8:00", 530.0, 96.0, 13.0, ui.FACE_SEMIBOLD, moss())
+    let days: [str; 5] = ["MON", "TUE", "WED", "THU", "FRI"]
+    for i in 0..days.len {
+        let x = 476.0 + 82.0 * i.to_f32()
+        box(mut v, "day$i", x, 130.0, 74.0, 46.0, 12.0, if i == 0 { lime() } else { mint() })
+        text_c(mut v, mut stage, "dayt$i", days[i], x + 37.0, 138.0, 11.5, ui.FACE_BOLD, forest())
+        if i == 0 { text_c(mut v, mut stage, "dayh", "8:00", x + 37.0, 155.0, 11.0, ui.FACE_SEMIBOLD, forest()) }
+    }
+    let steps: [str; 4] = ["Pull the campaign results", "Summarize what moved", "Build the deck", "Send it to the team"]
+    let at: [f32; 4] = [39.85, 40.25, 40.65, 41.05]
+    for i in 0..steps.len {
+        let y = 196.0 + 48.0 * i.to_f32()
+        let done = back(seg(t, at[i], 0.35))
+        box(mut v, "row$i", 476.0, y, 404.0, 40.0, 12.0, alpha(mint(), 0.55))
+        box(mut v, "cbg$i", 488.0, y + 8.0, 24.0, 24.0, 12.0, line())
+        if t >= at[i] {
+            let rr = 12.0 * done
+            box(mut v, "cfg$i", 500.0 - rr, y + 20.0 - rr, 2.0 * rr, 2.0 * rr, rr, lime())
+            text_c(mut v, mut stage, "cm$i", "✓", 500.0, y + 11.0, 14.0, ui.FACE_BOLD, forest())
+        }
+        text(mut v, mut stage, "st$i", steps[i], 524.0, y + 11.0, 15.0, ui.FACE_SEMIBOLD, forest())
+    }
+    close(mut stage, v)
+    // The agent's own small orb.
+    open(mut stage, v, sh, Pose { y: (1.0 - enter) * 60.0, a: seg(t, 38.15, 0.25) })
+    orb_stamp(mut stage, r, 500.0, 89.0, 20.0, t * 1.3 + 2.0, 0.5, 0.0, 0.0,
+              if t > 39.8 && t < 41.3 { 1.0 } else { 0.0 })
+    close(mut stage, v)
+    if t >= 41.1 {
+        let u = back(seg(t, 41.15, 0.5))
+        open(mut stage, v, sh, Pose { y: (1.0 - u) * 36.0, a: seg(t, 41.15, 0.18) })
+        card(mut v, "done", 476.0, 398.0, 404.0, 74.0, 18.0, forest())
+        // A coffee cup, still full.
+        ring(mut v, "handle", 528.0, 440.0, 10.0, 3.5, paper())
+        box(mut v, "cup", 498.0, 424.0, 30.0, 32.0, 7.0, paper())
+        box(mut v, "brew", 502.0, 428.0, 22.0, 5.0, 2.5, amber())
+        for i in 0u32..3u32 {
+            let ph = t * 2.6 + i.to_f32() * 1.7
+            box(mut v, "steam$i", 503.0 + 8.0 * i.to_f32() + std.f32.sin(ph) * 2.0, 411.0 + std.f32.cos(ph) * 2.0,
+                3.0, 9.0, 1.5, alpha(paper(), 0.55))
+        }
+        text(mut v, mut stage, "dn1", "Done before your first coffee", 550.0, 416.0, 17.0, ui.FACE_BOLD, paper())
+        text(mut v, mut stage, "dn2", "Sent to the team · 8:04 AM", 550.0, 442.0, 13.0, ui.FACE_SEMIBOLD, lime())
+        close(mut stage, v)
+    }
+}
+
+fn montage_word(i: u32) -> str {
+    match i {
+        0u32 => "Brief"
+        1u32 => "Create"
+        2u32 => "Localize"
+        3u32 => "Test"
+        _ => "Report"
+    }
+}
+
+/// Start of each montage beat, then the end of the last.
+fn montage_at(i: u32) -> f32 {
+    match i {
+        0u32 => 43.0
+        1u32 => 44.35
+        2u32 => 45.40
+        3u32 => 46.35
+        4u32 => 46.98
+        _ => 48.0
+    }
+}
+
+fn montage_index(t: f32) -> u32 {
+    let k: u32 = 0u32
+    for i in 1u32..5u32 {
+        if t >= montage_at(i) { k = i }
+    }
+    k
+}
+
+/// Where the orb sits as the full stop after a montage word.
+fn montage_dot(r: Film, i: u32) -> (f32, f32, f32) {
+    let s = montage_word(i)
+    let size = fit(r, s, 210.0, 690.0)
+    let x = 480.0 - (wide(r, s, size) + 68.0) * 0.5
+    (x + wide(r, s, size) + 46.0, 270.0 + size * 0.24, size * 0.14)
+}
+
+fn montage(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, r: Film, t: f32) {
+    let i = montage_index(t)
+    let s = montage_word(i)
+    let at = montage_at(i)
+    let size = fit(r, s, 210.0, 690.0)
+    let x = 480.0 - (wide(r, s, size) + 68.0) * 0.5
+    let y = 270.0 - size * 0.66
+    let u = out5(seg(t, at, 0.30))
+    let tail = match i {
+        0u32 => "the campaign"
+        1u32 => "every asset"
+        2u32 => "every market"
+        3u32 => "the next idea"
+        _ => "the whole story"
+    }
+    let ink = match i {
+        1u32 => lime()
+        4u32 => paper()
+        _ => forest()
+    }
+    let depth = match i {
+        1u32 => rgb(5u8, 26u8, 18u8)
+        4u32 => rgb(5u8, 26u8, 18u8)
+        2u32 => paper()
+        3u32 => paper()
+        _ => lime()
+    }
+    open(mut stage, v, still(), Pose { s: 1.0 + (1.0 - u) * 0.22 + (t - at) * 0.022 })
+    extrude(mut v, mut stage, "word$i", s, x, y, size, ink, depth, 10.0)
+    close(mut stage, v)
+    let k = out5(seg(t, at + 0.06, 0.35))
+    open(mut stage, v, still(), Pose { y: (1.0 - k) * 14.0, a: k })
+    text_c(mut v, mut stage, "tail$i", tail, 480.0, 270.0 + size * 0.60, 26.0, ui.FACE_SEMIBOLD, ink)
+    close(mut stage, v)
+}
+
+fn finale(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, r: Film, t: f32) {
+    let size: f32 = 168.0
+    let u = seg(t, 48.55, 0.6)
+    if u > 0.0 {
+        open(mut stage, v, still(), Pose { ax: 480.0, ay: 300.0, s: 1.0 + (1.0 - out5(u)) * 0.4, a: seg(t, 48.55, 0.15) })
+        extrude(mut v, mut stage, "end", "Mark", 480.0 - wide(r, "Mark", size) * 0.5, 205.0, size, lime(), forest(), 11.0)
+        close(mut stage, v)
+    }
+    let by = out3(seg(t, 49.0, 0.5))
+    open(mut stage, v, still(), Pose { y: (1.0 - by) * 12.0, a: by })
+    text_c(mut v, mut stage, "by", "by Optimizely", 480.0, 397.0, 22.0, ui.FACE_SEMIBOLD, forest())
+    close(mut stage, v)
+    let tag: f32 = 46.0
+    let a = "Less busywork. "
+    let b = "More marketing."
+    let wa = wide(r, a, tag)
+    let wb = wide(r, b, tag)
+    let x = 480.0 - (wa + wb) * 0.5
+    let ua = out5(seg(t, 49.49, 0.5))
+    open(mut stage, v, still(), Pose { y: (1.0 - ua) * 24.0, a: seg(t, 49.49, 0.2) })
+    text(mut v, mut stage, "ta", "Less busywork.", x, 444.0, tag, HEAVY, moss())
+    close(mut stage, v)
+    let ub = out5(seg(t, 51.0, 0.5))
+    open(mut stage, v, still(), Pose { y: (1.0 - ub) * 24.0, a: seg(t, 51.0, 0.2) })
+    box(mut v, "tm", x + wa - 8.0, 444.0 + tag * 0.60, (wb + 16.0) * inout(seg(t, 51.3, 0.5)), tag * 0.42, 6.0, lime())
+    text(mut v, mut stage, "tb", b, x + wa, 444.0, tag, HEAVY, forest())
+    close(mut stage, v)
+    open(mut stage, v, still(), Pose { a: seg(t, 51.8, 0.6) })
+    text_c(mut v, mut stage, "foot", "Sample brand and data shown. Features depend on your Optimizely products.",
+           480.0, 510.0, 12.0, ui.FACE_MEDIUM, alpha(forest(), 0.78))
+    close(mut stage, v)
+}
+
+/// The one orb that carries the film: drops in, greets, becomes the badge, punctuates, signs off.
+fn hero(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, r: Film, t: f32) {
+    if t < 12.05 { return }
+    let cx: f32 = 480.0
+    let cy: f32 = 205.0
+    let rad: f32 = 100.0
+    let glow: f32 = 0.85
+    let shade: f32 = 1.0
+    let squash: f32 = 0.0
+    let think: f32 = 0.0
+    let bob = std.f32.sin(t * 1.8) * 4.0
+    if t < 13.0 {
+        let u = seg(t, 12.05, 0.95)
+        cy = mixf(-110.0, 215.0, u * u)
+        rad = 62.0
+        squash = -0.16 * u
+        shade = u * u * 0.5
+        glow = 1.1
+    } else if t < 17.6 {
+        let d = t - 13.0
+        rad = mixf(62.0, 100.0, back(seg(t, 13.0, 0.55)))
+        squash = 0.24 * std.f32.exp(-d * 6.0) * std.f32.cos(d * 19.0)
+        cy = mixf(215.0, 196.0, out3(seg(t, 13.0, 0.5))) + bob * seg(t, 13.8, 0.8)
+        glow = 0.85 + 1.2 * std.f32.exp(-d * 4.0)
+    } else if t < 43.0 {
+        let u = inout(seg(t, 17.6, 0.75))
+        cx = mixf(480.0, 58.0, u)
+        cy = mixf(196.0 + bob, 52.0, u)
+        rad = mixf(100.0, 19.0, u)
+        glow = mixf(0.85, 0.65, u)
+        shade = 1.0 - u
+        let working = (t > 20.4 && t < 22.4) || (t > 24.2 && t < 25.1) || (t > 27.1 && t < 28.4)
+            || (t > 31.7 && t < 32.9) || (t > 35.4 && t < 36.4)
+        think = if working { 1.0 } else { 0.0 }
+    } else if t < 48.0 {
+        let i = montage_index(t)
+        let (dx, dy, dr) = montage_dot(r, i)
+        let k = back(seg(t, montage_at(i) + 0.05, 0.32))
+        cx = dx
+        cy = dy - (1.0 - k) * 60.0
+        rad = dr
+        shade = 0.6
+        glow = 0.9
+    } else {
+        let u = inout(seg(t, 48.0, 0.75))
+        let (dx, dy, dr) = montage_dot(r, 4u32)
+        cx = mixf(dx, 480.0, u)
+        cy = mixf(dy, 128.0, u) + bob * u * 0.7
+        rad = mixf(dr, 70.0, u)
+        glow = 0.95
+        shade = 0.8
+    }
+    open(mut stage, v, still(), Pose {})
+    orb_stamp(mut stage, r, cx, cy, rad, t, glow, shade, squash, think)
+    close(mut stage, v)
+    if t >= 18.1 && t < 43.0 {
+        open(mut stage, v, still(), Pose { a: seg(t, 18.15, 0.3) * (1.0 - seg(t, 42.75, 0.2)) })
+        text(mut v, mut stage, "badge", "Mark", 88.0, 40.0, 20.0, ui.FACE_BOLD, forest())
+        close(mut stage, v)
+    }
+}
+
+impl bloodshot.Painter for Film {
+    fn draw(r: Film, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = bloodshot.secs(sample.t_ns)
+        v.stack("root", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            if t < 13.0 {
+                ground(mut stage, r, t, 0.0, -1.0, 0.0, 0.0, 0.0)
+            } else if t < 14.0 {
+                ground(mut stage, r, t, 0.0, out3(seg(t, 13.0, 0.9)) * 1150.0, 480.0, 205.0, 1.0)
+            } else if t < 43.0 {
+                ground(mut stage, r, t, 1.0, -1.0, 0.0, 0.0, 0.0)
+            } else if t < 48.0 {
+                let style: f32 = match montage_index(t) {
+                    0u32 => 1.0
+                    1u32 => 2.0
+                    2u32 => 3.0
+                    3u32 => 4.0
+                    _ => 2.0
+                }
+                ground(mut stage, r, t, style, -1.0, 0.0, 0.0, 0.0)
+            } else {
+                let wipe = out3(seg(t, 48.0, 0.75)) * 1150.0
+                let (dx, dy, _) = montage_dot(r, 4u32)
+                ground(mut stage, r, t, 2.0, wipe, dx, dy, 1.0)
+            }
+            if t < 13.6 { opening(mut v, mut stage, r, t) }
+            impact(mut v, mut stage, t)
+            if t >= 13.2 && t < 18.0 { meet(mut v, mut stage, r, t) }
+            if t >= 18.0 && t < 23.0 { brief(mut v, mut stage, r, t) }
+            if t >= 23.0 && t < 26.0 { brand(mut v, mut stage, r, t) }
+            if t >= 26.0 && t < 29.5 { markets(mut v, mut stage, r, t) }
+            if t >= 29.5 && t < 34.5 { experiment(mut v, mut stage, r, t) }
+            if t >= 34.5 && t < 38.0 { deck(mut v, mut stage, r, t) }
+            if t >= 38.0 && t < 43.0 { agent(mut v, mut stage, r, t) }
+            if t >= 43.0 && t < 48.0 { montage(mut v, mut stage, r, t) }
+            if t >= 48.0 { finale(mut v, mut stage, r, t) }
+            hero(mut v, mut stage, r, t)
+        }
+    }
+}

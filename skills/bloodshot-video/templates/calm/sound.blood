@@ -1,0 +1,174 @@
+/// Narration, an original synthesized score and effects, mixed on the picture's clock.
+namespace bloodshot.__FILM__
+
+const RATE: u32 = 48000u32
+
+fn ns(s: f64) -> u64 { (s * 1000000000.0).to_u64() }
+
+/// Seconds at which each narration line starts.
+fn voice_cue(i: u32) -> f64 {
+    match i {
+        0u32 => 0.40
+        1u32 => 3.60
+        2u32 => 13.27
+        3u32 => 14.90
+        4u32 => 18.40
+        5u32 => 23.20
+        6u32 => 26.20
+        7u32 => 29.80
+        8u32 => 34.50
+        9u32 => 38.00
+        10u32 => 43.40
+        _ => 48.60
+    }
+}
+
+/// The quiet, ticking bed under the pile-up.
+fn tension() -> audio.Buffer {
+    let score = audio.Score.new(audio.Groove.straight(120.0), audio.Key.d_minor(), ns(13.0))
+    let bass = audio.Rack.warm_analog_sub()
+    let pluck = audio.Rack.glass_fm_pluck()
+    for i in 0u32..24u32 {
+        let at = 0.5 * i.to_f64()
+        let lift = i.to_f32() / 24.0
+        score.bass_note_ns(bass, ns(at), ns(0.32), 38.0, 0.30 + 0.45 * lift, 0.0)
+        if i >= 7u32 {
+            let note: u8 = match i % 4u32 {
+                0u32 => 62u8
+                1u32 => 65u8
+                2u32 => 69u8
+                _ => 65u8
+            }
+            score.pluck_chord_ns(pluck, ns(at + 0.25), audio.Chord.from_intervals(note, 0, 0, 0, 1u8),
+                                 0.25 + 0.35 * lift, 0.0)
+        }
+    }
+    score.bounce_raw(audio.KitBank.empty())
+}
+
+/// F, C, D minor, B flat: one bar each, starting where the orb lands.
+fn groove() -> audio.Buffer {
+    let score = audio.Score.new(audio.Groove.straight(120.0), audio.Key.major(5u8), ns(41.0))
+    let bass = audio.Rack.warm_analog_sub()
+    let pluck = audio.Rack.glass_fm_pluck()
+    let kit = audio.Rack.braun_kit()
+    for bar in 0u32..18u32 {
+        let t0 = 2.0 * bar.to_f64()
+        let (root, third, fifth): (u8, i32, i32) = match bar % 4u32 {
+            0u32 => (65u8, 4, 7)
+            1u32 => (60u8, 4, 7)
+            2u32 => (62u8, 3, 7)
+            _ => (58u8, 4, 7)
+        }
+        let chord = audio.Chord.from_intervals(root, third, fifth, 12, 4u8)
+        score.pluck_chord_ns(pluck, ns(t0), chord, 0.55, 14.0)
+        if bar >= 2u32 && bar < 17u32 { score.pluck_chord_ns(pluck, ns(t0 + 0.75), chord, 0.32, 8.0) }
+        let low = root.to_f32() - 24.0
+        score.bass_note_ns(bass, ns(t0), ns(0.70), low, 0.62, 0.0)
+        if bar < 17u32 {
+            score.bass_note_ns(bass, ns(t0 + 1.0), ns(0.45), low, 0.48, 0.0)
+            score.bass_note_ns(bass, ns(t0 + 1.5), ns(0.35), low + 7.0, 0.36, 0.0)
+        }
+        // A rising eighth-note sparkle from the fourth bar on.
+        if bar >= 3u32 && bar < 17u32 {
+            for k in 0u32..8u32 {
+                let step: i32 = match k % 4u32 {
+                    0u32 => 0
+                    1u32 => fifth
+                    2u32 => 12
+                    _ => 12 + third
+                }
+                let note = audio.Chord.from_intervals(root, step, 0, 0, 2u8).notes[1]
+                score.pluck_chord_ns(pluck, ns(t0 + 0.25 * k.to_f64()),
+                                     audio.Chord.from_intervals(note, 12, 0, 0, 1u8), 0.20, 0.0)
+            }
+        }
+        if bar >= 2u32 && bar < 17u32 {
+            for beat in 0u32..4u32 {
+                let at = ns(t0 + 0.5 * beat.to_f64())
+                let role = if beat % 2u32 == 0u32 { audio.PadRole.Kick } else { audio.PadRole.Clap }
+                let level: f32 = if beat % 2u32 == 0u32 { 0.70 } else { 0.34 }
+                score.drum_hit(audio.DrumSpec { rack: kit, role, at_ns: at, vel: level })
+                score.drum_hit(audio.DrumSpec {
+                    rack: kit, role: audio.PadRole.ClosedHat, at_ns: at + ns(0.25), vel: 0.26
+                })
+            }
+        }
+    }
+    score.bounce_raw(audio.KitBank.empty())
+}
+
+fn effects(mut fx: audio.sfx.Track) {
+    // Cards landing, then the dozen ads.
+    let lands: [f64; 5] = [4.07, 5.14, 7.95, 9.58, 10.90]
+    for i in 0..lands.len {
+        let pan: f32 = if i % 2 == 0 { -0.35 } else { 0.35 }
+        fx.tap(ns(lands[i]), 420.0, 0.55, 110.0, 0.35, pan, 0.55)
+    }
+    for i in 0u32..12u32 {
+        fx.tap(ns(6.63 + 0.055 * i.to_f64()), 620.0 + 34.0 * i.to_f64(), 0.7, 55.0, 0.3, -0.5 + 0.09 * i.to_f32(), 0.22)
+    }
+    for i in 0u32..23u32 {
+        fx.key_press(ns(0.5 + 0.5 * i.to_f64()), if i % 2u32 == 0u32 { -0.2 } else { 0.2 }, .Tactile)
+    }
+    fx.add_anticipation_riser(13.0, 1.8, -17.0)
+    fx.add_cinema_impact(13.0, 1.0, -9.0)
+    fx.verify_chime(ns(13.05), .Hero)
+    // Scene changes.
+    let cuts: [f64; 7] = [17.55, 22.80, 25.80, 29.30, 34.30, 37.80, 42.80]
+    for i in 0..cuts.len {
+        fx.whoosh(ns(cuts[i]), 380.0, 320.0, 2600.0, 0.55, -0.55, .Tactile)
+    }
+    // Typing and sending the request.
+    for i in 0u32..45u32 {
+        fx.key_press(ns(18.6 + 0.033 * i.to_f64()), 0.25, .Tactile)
+    }
+    fx.lock_hit(ns(20.62), 880.0, 0.2, .Accent)
+    for i in 0u32..4u32 {
+        fx.cascade_tick(ns(21.20 + 0.33 * i.to_f64()), i.to_u64(), 0.3, .Accent)
+    }
+    fx.chime(ns(22.52), 1318.5, 420.0, 0.08, 0.3, 0.20)
+    fx.chime(ns(24.32), 987.8, 620.0, 0.12, 0.2, 0.24)
+    fx.chime(ns(24.56), 1318.5, 620.0, 0.10, 0.4, 0.20)
+    let rows: [f64; 5] = [26.35, 27.20, 27.50, 27.80, 28.10]
+    for i in 0..rows.len {
+        fx.cascade_tick(ns(rows[i]), i + 1, 0.3, .Accent)
+    }
+    fx.whoosh(ns(31.72), 320.0, 500.0, 1900.0, 0.0, 0.5, .Tactile)
+    fx.chime(ns(32.46), 880.0, 520.0, 0.10, 0.3, 0.20)
+    fx.sweep(ns(34.85), 750.0, 300.0, 1500.0, 6.0, 0.1, 0.4, 0.10)
+    for i in 0u32..4u32 {
+        fx.tap(ns(35.55 + 0.14 * i.to_f64()), 520.0 + 90.0 * i.to_f64(), 0.6, 80.0, 0.3, 0.1 + 0.15 * i.to_f32(), 0.35)
+    }
+    for i in 0u32..4u32 {
+        fx.cascade_tick(ns(39.85 + 0.40 * i.to_f64()), i.to_u64() + 2, 0.3, .Accent)
+    }
+    fx.verify_chime(ns(41.18), .Accent)
+    let beats: [f64; 5] = [43.00, 44.35, 45.40, 46.35, 46.98]
+    for i in 0..beats.len {
+        fx.tap(ns(beats[i] + 0.02), 150.0, 0.45, 180.0, 0.5, 0.0, 0.70)
+        fx.cascade_tick(ns(beats[i] + 0.04), i * 2, 0.0, .Accent)
+    }
+    fx.add_anticipation_riser(48.0, 0.9, -21.0)
+    fx.add_cinema_impact(48.55, 1.2, -13.0)
+    fx.verify_chime(ns(48.62), .Hero)
+    fx.chime(ns(51.02), 1568.0, 900.0, 0.08, 0.0, 0.18)
+}
+
+/// Writes the finished mix to `path`.
+fn soundtrack(path: str) needs { std.sys.Fs } fails { bloodshot.Error } {
+    let mix = bloodshot.MixGraph.new(ns(55.0), RATE)
+    for i in 0u32..12u32 {
+        let n = i + 1u32
+        let name = if n < 10u32 { "voice/__FILM__/v0$n.wav" } else { "voice/__FILM__/v$n.wav" }
+        let clip = bloodshot.read_wav(name)?
+        let dur = clip.frames() * 1000000000 / clip.sample_rate.to_u64()
+        mix.add_voice(clip, ns(voice_cue(i)), 0, dur, 0.0)
+    }
+    mix.add_music(tension(), ns(0.08), 0, ns(12.92), -11.0)
+    mix.add_music(groove(), ns(13.0), 0, ns(41.0), -10.0)
+    effects(mut mix.foley)
+    mix.target_lufs = -15.0
+    let bounce = mix.bounce_report()
+    bloodshot.write_wav_i16(path, bounce.buffer)?
+}

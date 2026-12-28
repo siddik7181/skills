@@ -1,0 +1,113 @@
+/// Palette, easing and the few drawing helpers every scene shares. Points are on a 960 x 540 stage.
+namespace bloodshot.__FILM__
+
+fn rgb(r: u8, g: u8, b: u8) -> ui.Color { ui.Color.srgb(r, g, b, 1.0) }
+fn alpha(c: ui.Color, a: f32) -> ui.Color { ui.Color { a: c.a * ui.clamp01(a), ..c } }
+
+fn forest() -> ui.Color { rgb(14u8, 58u8, 42u8) }
+fn leaf() -> ui.Color { rgb(38u8, 112u8, 66u8) }
+fn moss() -> ui.Color { rgb(88u8, 118u8, 103u8) }
+fn lime() -> ui.Color { rgb(171u8, 255u8, 68u8) }
+fn mint() -> ui.Color { rgb(226u8, 240u8, 215u8) }
+fn paper() -> ui.Color { rgb(253u8, 254u8, 251u8) }
+fn line() -> ui.Color { rgb(216u8, 229u8, 209u8) }
+fn lavender() -> ui.Color { rgb(185u8, 166u8, 255u8) }
+fn pink() -> ui.Color { rgb(255u8, 155u8, 181u8) }
+fn teal() -> ui.Color { rgb(143u8, 219u8, 213u8) }
+fn amber() -> ui.Color { rgb(255u8, 205u8, 96u8) }
+// The fictional sample brand in the demo screens.
+fn sand() -> ui.Color { rgb(246u8, 239u8, 228u8) }
+fn slate() -> ui.Color { rgb(27u8, 33u8, 48u8) }
+fn coral() -> ui.Color { rgb(255u8, 108u8, 76u8) }
+fn sky() -> ui.Color { rgb(139u8, 190u8, 255u8) }
+
+fn seg(t: f32, start: f32, dur: f32) -> f32 { ui.clamp01((t - start) / dur) }
+fn out3(u: f32) -> f32 { let k = 1.0 - u
+    1.0 - k * k * k }
+fn out5(u: f32) -> f32 { let k = 1.0 - u
+    1.0 - k * k * k * k * k }
+fn in3(u: f32) -> f32 { u * u * u }
+fn inout(u: f32) -> f32 {
+    if u < 0.5 { 4.0 * u * u * u } else { let k = 2.0 - 2.0 * u
+        1.0 - k * k * k * 0.5 }
+}
+/// Overshoots by about 10% before settling.
+fn back(u: f32) -> f32 { let k = u - 1.0
+    1.0 + 2.70158 * k * k * k + 1.70158 * k * k }
+fn mixf(a: f32, b: f32, u: f32) -> f32 { a + (b - a) * u }
+/// Stable pseudo random in 0..1 for index `i`.
+fn rnd(i: u32) -> f32 {
+    let x = std.f32.sin(i.to_f32() * 12.9898 + 4.1414) * 43758.5453
+    x - std.f32.floor(x)
+}
+
+/// A whole scene's common slide and fade.
+@derive(Copy)
+struct Shot { dx: f32, dy: f32, a: f32 }
+
+fn still() -> Shot { Shot { dx: 0.0, dy: 0.0, a: 1.0 } }
+
+/// Slide in from the right, leave to the left.
+fn shot(t: f32, start: f32, end: f32) -> Shot {
+    let i = out5(seg(t, start, 0.55))
+    let o = in3(seg(t, end - 0.24, 0.24))
+    Shot { dx: (1.0 - i) * 110.0 - o * 110.0, dy: 0.0, a: seg(t, start, 0.22) * (1.0 - o) }
+}
+
+@derive(Copy)
+struct Pose {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    ax: f32 = 480.0
+    ay: f32 = 270.0
+    s: f32 = 1.0
+    r: f32 = 0.0
+    a: f32 = 1.0
+}
+
+fn open(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>, sh: Shot, p: Pose) {
+    stage.layer_begin(v, bloodshot.gpu.LayerTransform {
+        tx: sh.dx + p.x, ty: sh.dy + p.y, sx: p.s, sy: p.s, rotate_deg: p.r
+        anchor_x: p.ax, anchor_y: p.ay, opacity: ui.clamp01(sh.a * p.a)
+    })
+}
+
+fn close(mut stage: bloodshot.Stage, v: ui.View<bloodshot.PreviewMsg>) { stage.layer_end(v) }
+
+fn box(mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, w: f32, h: f32, radius: f32, fill: ui.Color) {
+    if w <= 0.01 || h <= 0.01 || fill.a <= 0.004 { return }
+    let _ = bloodshot.draw_panel(mut v, key, ui.Rect.new(x, y, w, h), bloodshot.PanelSpec { radius, fill })
+}
+
+/// A raised card with a soft shadow.
+fn card(mut v: ui.View<bloodshot.PreviewMsg>, key: str, x: f32, y: f32, w: f32, h: f32, radius: f32, fill: ui.Color) {
+    let _ = bloodshot.draw_panel(mut v, key, ui.Rect.new(x, y, w, h), bloodshot.PanelSpec {
+        radius, fill, shadow_alpha: 0.28
+    })
+}
+
+fn ring(mut v: ui.View<bloodshot.PreviewMsg>, key: str, cx: f32, cy: f32, r: f32, w: f32, ink: ui.Color) {
+    if ink.a <= 0.004 { return }
+    let _ = bloodshot.draw_panel(mut v, key, ui.Rect.new(cx - r, cy - r, 2.0 * r, 2.0 * r), bloodshot.PanelSpec {
+        radius: r, border: ink, border_w: w
+    })
+}
+
+fn text(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, s: str,
+        x: f32, y: f32, size_pt: f32, face: u8, ink: ui.Color) {
+    if ink.a <= 0.004 || s.len == 0 { return }
+    bloodshot.draw_text(mut v, mut stage, key, s, bloodshot.TextSpec { x, y, size_pt, face, ink })
+}
+
+fn adv(s: str, size_pt: f32, face: u8) -> f32 { bloodshot.measure_text_tracked(s, size_pt, face, 0.0) }
+
+fn text_c(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, s: str,
+          cx: f32, y: f32, size_pt: f32, face: u8, ink: ui.Color) {
+    let w = adv(s, size_pt, face)
+    text(mut v, mut stage, key, s, cx - w * 0.5, y, size_pt, face, ink)
+}
+
+fn paint(a: ui.Color, b: ui.Color, t: f32) -> ui.Color { bloodshot.mix_color(a, b, t) }
+
+/// The display face, loaded into user slot 16.
+const HEAVY: u8 = 16u8
